@@ -5,7 +5,7 @@ import {guardOrigin,HttpError,requireUser} from '@/lib/auth';
 import {sitePhotos} from '@/lib/site-images';
 
 type Context={params:Promise<{slot:string}>};
-const valid=['hero','cart','story','gcash'];
+const valid=(slot:string)=>['hero','cart','story','logo','gcash'].includes(slot)||/^package-[a-z0-9-]{1,90}$/.test(slot);
 const error=(message:string,status=400)=>Response.json({error:message},{status});
 const privateHeaders={'Cache-Control':'private, no-store'};
 function failure(e:unknown){
@@ -27,7 +27,7 @@ export async function GET(req:Request,{params}:Context){
     const row=await db.siteImage.findUnique({where:{slot:'gcash'},select:{phone:true,version:true}});
     return Response.json(row?{phone:row.phone,src:'/api/site-media/gcash?v='+row.version}:{phone:'',src:''},{headers:privateHeaders});
   }
-  if(!valid.includes(slot))return error('Unknown image.',404);
+  if(!valid(slot))return error('Unknown image.',404);
   if(slot==='gcash')await requireUser(['ADMIN','CUSTOMER']);
   const image=await db.siteImage.findUnique({where:{slot}});
   if(!image||new URL(req.url).searchParams.get('v')!==image.version)return error('Image unavailable.',404);
@@ -41,7 +41,7 @@ export async function POST(req:Request,{params}:Context){
   await guardOrigin('multipart/form-data');
   const admin=await requireUser(['ADMIN']);
   const {slot}=await params;
-  if(!valid.includes(slot))return error('Unknown image.',404);
+  if(!valid(slot))return error('Unknown image.',404);
   const qr=slot==='gcash';
   if(Number(req.headers.get('content-length')||0)>8_500_000)return error('Choose a photo up to 8 MB.',413);
   const form=await req.formData();

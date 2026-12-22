@@ -29,10 +29,18 @@ export function summarizeAnalytics(input:{orders:SaleOrder[],previousOrders:Sale
   const date=todayManila(order.createdAt),day=daily.get(date)||{total:0,orders:0};day.total+=order.total;day.orders++;daily.set(date,day);
   const channel=order.channel==='POS'?'Walk-in POS':'Pickup',c=channelMap.get(channel)||{name:channel,orders:0,total:0};c.orders++;c.total+=order.total;channelMap.set(channel,c);
   const hour=Number(new Intl.DateTimeFormat('en-GB',{timeZone:'Asia/Manila',hour:'2-digit',hourCycle:'h23'}).format(order.createdAt));hourBins[Math.floor(hour/2)].orders++;
-  for(const item of order.items as SaleItem[]){
+  // Allocate discounts by cumulative share so cents reconcile exactly.
+  const lines=order.items as SaleItem[];
+  const subtotal=lines.reduce((sum,line)=>sum+line.qty*line.price,0);
+  let gross=0,allocated=0;
+  for(const item of lines){
+   gross+=item.qty*item.price;
+   const cumulative=subtotal?Math.round(gross/subtotal*order.total):0;
+   const lineTotal=cumulative-allocated;
+   allocated=cumulative;
    const category=item.category||catalog.get(item.id||'')||'Other',key=(item.id||item.name)+'|'+category;
-   const product=ranked.get(key)||{name:item.name,category,qty:0,total:0};product.qty+=item.qty;product.total+=item.qty*item.price;ranked.set(key,product);
-   const group=categories.get(category)||{name:category,qty:0,total:0};group.qty+=item.qty;group.total+=item.qty*item.price;categories.set(category,group);
+   const product=ranked.get(key)||{name:item.name,category,qty:0,total:0};product.qty+=item.qty;product.total+=lineTotal;ranked.set(key,product);
+   const group=categories.get(category)||{name:category,qty:0,total:0};group.qty+=item.qty;group.total+=lineTotal;categories.set(category,group);
   }
  }
  const periods=[];

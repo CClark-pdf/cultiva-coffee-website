@@ -1,179 +1,266 @@
 generator client {
   provider = "prisma-client-js"
 }
+
 datasource db {
   provider = "postgresql"
-  url = env("DATABASE_URL")
+  url      = env("DATABASE_URL")
 }
+
 model User {
-  id String @id @default(cuid())
-  name String
-  email String @unique
-  passwordHash String
-  role String @default("CUSTOMER")
-  active Boolean @default(true)
-  totpSecret String?
-  totpEnabled Boolean @default(false)
-  lastTotpStep BigInt @default(0)
-  recoveryHashes String[] @default([])
-  createdAt DateTime @default(now())
-  sessions Session[]
-  orders Order[]
-  bookings Booking[]
-  notifications Notification[]
-  resetTokens PasswordResetToken[]
+  id             String               @id @default(cuid())
+  name           String
+  email          String               @unique
+  passwordHash   String
+  role           String               @default("CUSTOMER")
+  active         Boolean              @default(true)
+  totpSecret     String?
+  totpEnabled    Boolean              @default(false)
+  lastTotpStep   BigInt               @default(0)
+  recoveryHashes String[]             @default([])
+  createdAt      DateTime             @default(now())
+  points         Int                  @default(0)
+  favorites      String[]             @default([])
+  sessions       Session[]
+  reviews        Review[]
+  orders         Order[]
+  bookings       Booking[]
+  notifications  Notification[]
+  resetTokens    PasswordResetToken[]
 }
+
 model PasswordResetToken {
-  id String @id
-  userId String
-  user User @relation(fields:[userId], references:[id], onDelete:Cascade)
+  id        String   @id
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
   expiresAt DateTime
   createdAt DateTime @default(now())
+
   @@index([userId])
 }
+
 model Notification {
-  id String @id @default(cuid())
-  userId String
-  user User @relation(fields:[userId], references:[id], onDelete:Cascade)
-  title String
-  message String
+  id        String    @id @default(cuid())
+  userId    String
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  title     String
+  message   String
   bookingId String?
-  readAt DateTime?
-  createdAt DateTime @default(now())
+  readAt    DateTime?
+  createdAt DateTime  @default(now())
+
   @@index([userId, createdAt])
 }
+
 model Session {
-  id String @id
-  userId String
-  user User @relation(fields:[userId], references:[id], onDelete:Cascade)
-  verified Boolean @default(false)
+  id        String   @id
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  verified  Boolean  @default(false)
   expiresAt DateTime
+
   @@index([userId])
 }
+
 model Attempt {
-  key String @id
-  count Int @default(1)
+  key       String   @id
+  count     Int      @default(1)
   expiresAt DateTime
 }
+
 model Product {
-  id String @id @default(cuid())
-  name String
-  description String
-  category String
-  price Int
-  image String
-  available Boolean @default(true)
-  featured Boolean @default(false)
+  id            String        @id @default(cuid())
+  name          String
+  description   String
+  category      String
+  price         Int
+  image         String
+  available     Boolean       @default(true)
+  featured      Boolean       @default(false)
+  options       Json          @default("[]")
   uploadedImage ProductImage?
+  reviews       Review[]
 }
+
 model ProductImage {
-  productId String @id
-  product Product @relation(fields:[productId], references:[id], onDelete:Cascade)
-  bytes Bytes
-  mimeType String
+  productId String   @id
+  product   Product  @relation(fields: [productId], references: [id], onDelete: Cascade)
+  bytes     Bytes
+  mimeType  String
   updatedAt DateTime @updatedAt
 }
+
 model Package {
-  id String @id @default(cuid())
-  name String
-  servings Int
-  hours Int
-  price Int
-  transportFee Int @default(0)
-  description String
-  active Boolean @default(true)
+  id           String  @id @default(cuid())
+  name         String
+  servings     Int
+  hours        Int
+  price        Int
+  transportFee Int     @default(0)
+  description  String
+  active       Boolean @default(true)
 }
+
 model Order {
-  id String @id @default(cuid())
-  userId String?
-  user User? @relation(fields:[userId], references:[id])
-  customerName String
-  channel String @default("PICKUP")
-  status String @default("PENDING")
-  items Json
-  total Int
-  paid Int @default(0)
-  paymentMethod String?
-  paymentChoice String?
-  gcashReference String? @unique
-  payments Json @default("[]")
-  pickupDate String?
-  pickupTime String?
-  createdAt DateTime @default(now())
+  reviews        Review[]
+  id             String   @id @default(cuid())
+  userId         String?
+  user           User?    @relation(fields: [userId], references: [id])
+  customerName   String
+  channel        String   @default("PICKUP")
+  status         String   @default("PENDING")
+  items          Json
+  total          Int
+  paid           Int      @default(0)
+  paymentMethod  String?
+  paymentChoice  String?
+  requestId      String?  @unique
+  discount       Int      @default(0)
+  promo          String?
+  usedPoints     Int      @default(0)
+  earnedPoints   Int      @default(0)
+  note           String   @default("")
+  gcashReference String?  @unique
+  payments       Json     @default("[]")
+  pickupDate     String?
+  pickupTime     String?
+  createdAt      DateTime @default(now())
+
   @@index([pickupDate, pickupTime, status])
   @@index([createdAt])
   @@index([userId, createdAt])
   @@index([status, createdAt])
 }
+
 model Booking {
-  id String @id @default(cuid())
-  userId String
-  user User @relation(fields:[userId], references:[id])
-  packageName String
-  eventDate String
-  eventTime String
-  eventType String
-  venue String
-  name String
-  phone String
-  guests Int
-  notes String @default("")
-  status String @default("PENDING")
-  total Int
-  packagePrice Int @default(0)
-  transportFee Int @default(0)
-  paid Int @default(0)
-  payments Json @default("[]")
-  createdAt DateTime @default(now())
-  allocations Allocation[]
+  id           String       @id @default(cuid())
+  userId       String
+  user         User         @relation(fields: [userId], references: [id])
+  packageName  String
+  eventDate    String
+  eventTime    String
+  eventType    String
+  venue        String
+  name         String
+  phone        String
+  guests       Int
+  notes        String       @default("")
+  status       String       @default("PENDING")
+  total        Int
+  packagePrice Int          @default(0)
+  transportFee Int          @default(0)
+  paid         Int          @default(0)
+  payments     Json         @default("[]")
+  createdAt    DateTime     @default(now())
+  extraHours   Int          @default(0)
+  agreement    String       @default("")
+  allocations  Allocation[]
+
   @@index([eventDate, status])
   @@index([userId, eventDate])
   @@index([status, eventDate])
 }
+
 model PickupSchedule {
-  weekday Int @id
-  enabled Boolean @default(true)
-  opensAt String @default("08:00")
-  closesAt String @default("18:00")
-  capacity Int @default(5)
+  weekday  Int     @id
+  enabled  Boolean @default(true)
+  opensAt  String  @default("08:00")
+  closesAt String  @default("18:00")
+  capacity Int     @default(5)
 }
+
 model BlockedDate {
-  date String @id
+  date   String @id
   reason String
 }
+
 model Asset {
-  id String @id @default(cuid())
-  name String
-  category String
-  quantity Int
-  damaged Int @default(0)
-  lost Int @default(0)
+  id          String       @id @default(cuid())
+  name        String
+  category    String
+  quantity    Int
+  damaged     Int          @default(0)
+  lost        Int          @default(0)
   allocations Allocation[]
 }
+
 model Allocation {
-  id String @id @default(cuid())
+  id        String  @id @default(cuid())
   bookingId String
-  booking Booking @relation(fields:[bookingId], references:[id])
-  assetId String
-  asset Asset @relation(fields:[assetId], references:[id])
-  quantity Int
-  returned Boolean @default(false)
-  damaged Int @default(0)
-  lost Int @default(0)
-  @@unique([bookingId,assetId])
+  booking   Booking @relation(fields: [bookingId], references: [id])
+  assetId   String
+  asset     Asset   @relation(fields: [assetId], references: [id])
+  quantity  Int
+  returned  Boolean @default(false)
+  damaged   Int     @default(0)
+  lost      Int     @default(0)
+
+  @@unique([bookingId, assetId])
 }
+
 model Audit {
-  id String @id @default(cuid())
-  actor String
-  action String
-  target String
+  id        String   @id @default(cuid())
+  actor     String
+  action    String
+  target    String
   createdAt DateTime @default(now())
 }
 
 model SiteImage {
-  slot String @id
-  bytes Bytes
-  alt String
-  phone String?
-  version String @default(cuid())
+  slot    String  @id
+  bytes   Bytes
+  alt     String
+  phone   String?
+  version String  @default(cuid())
+}
+
+model Setting {
+  key       String   @id
+  value     Json
+  updatedAt DateTime @updatedAt
+}
+
+model Expense {
+  id        String   @id @default(cuid())
+  date      String
+  category  String
+  amount    Int
+  note      String
+  actor     String
+  createdAt DateTime @default(now())
+
+  @@index([date])
+}
+
+model Closing {
+  date          String   @id
+  cash          Int
+  gcash         Int
+  expectedCash  Int
+  expectedGcash Int
+  note          String
+  actor         String
+  createdAt     DateTime @default(now())
+}
+
+model Review {
+  order     Order    @relation(fields: [orderId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  user      User     @relation(fields: [userId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  product   Product  @relation(fields: [productId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  id        String   @id @default(cuid())
+  orderId   String
+  userId    String
+  productId String
+  stars     Int
+  comment   String
+  createdAt DateTime @default(now())
+
+  @@unique([orderId, productId])
+  @@index([createdAt])
+}
+
+model PaymentRef {
+  key       String   @id
+  orderId   String
+  createdAt DateTime @default(now())
 }
