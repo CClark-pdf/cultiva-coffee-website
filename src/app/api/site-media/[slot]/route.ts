@@ -2,6 +2,7 @@ import {randomUUID} from 'node:crypto';
 import sharp from 'sharp';
 import {db} from '@/lib/db';
 import {guardOrigin,HttpError,requireUser} from '@/lib/auth';
+import {requireWebsiteEditing} from '@/lib/website-editing';
 import {sitePhotos} from '@/lib/site-images';
 
 type Context={params:Promise<{slot:string}>};
@@ -64,6 +65,7 @@ export async function POST(req:Request,{params}:Context){
     }catch{return error('Unable to read the image. Choose a valid JPEG, PNG or WebP file.')}
   }
   await db.$transaction(async tx=>{
+    if(!qr)await requireWebsiteEditing(tx);
     if(remove)await tx.siteImage.deleteMany({where:{slot}});
     else{
       const data={alt,phone,bytes:bytes!,version:randomUUID()};

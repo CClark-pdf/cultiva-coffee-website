@@ -127,7 +127,14 @@ details.record>summary{font:23px var(--serif)}
 .nav-tools,.shop-nav summary{display:flex;justify-content:space-between;align-items:center}
 .shop-nav summary{font-size:10px;text-transform:uppercase;letter-spacing:1.3px;color:var(--muted);font-weight:600;padding:14px 10px}
 .shop-nav summary::-webkit-details-marker{display:none}
-.shop-nav details[open] summary svg{transform:rotate(180deg)}
+.shop-nav summary{justify-content:flex-start;gap:10px;padding-inline:13px;letter-spacing:1.1px}
+.shop-nav :is(button,summary) svg{flex:none}
+.shop-nav details button{gap:10px}
+.shop-nav details button svg{width:17px;height:17px}
+.shop-nav summary .nav-chevron{margin-left:auto}
+.shop-nav details[open] summary .nav-chevron{transform:rotate(180deg)}
+.shop-nav .nav-count{min-width:21px;padding:2px 6px;border-radius:20px;margin-left:auto;font-size:11px;line-height:17px;text-align:center;background:var(--olive);color:var(--cream)}
+.shop-nav .selected .nav-count{background:var(--cream);color:var(--olive)}
 .shop-nav details{border-bottom:1px solid var(--line);padding:3px 0}
 .shop-nav button{padding:10px 12px;font-size:13px;width:100%;min-height:41px;white-space:normal}
 .shop-nav button:hover:not(.selected),.shop-nav summary:hover{background:var(--paper);border-radius:6px;color:var(--ink)}
