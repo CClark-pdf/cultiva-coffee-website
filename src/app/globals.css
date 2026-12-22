@@ -63,3 +63,31 @@
 .pickup-hours-fields{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:1rem}
 .pickup-hours-row .btn{justify-self:start}
 @media(max-width:760px){.pickup-hours-fields{grid-template-columns:1fr}.prep-board .table-tools{align-items:flex-start;gap:.7rem}}
+
+/* Website photos and pickup payments */
+.cart-feature{width:100%;aspect-ratio:4/3;object-fit:cover;border-radius:6px}
+.story-grid>img{width:100%}
+.site-editor,.photo-controls,.transfer-form{display:grid;gap:16px;min-width:0}
+.site-intro,.photo-editor{background:var(--paper);border:1px solid var(--line);border-radius:12px;padding:clamp(16px,2.5vw,30px)}
+.site-intro{display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:16px}
+.photo-editor{display:grid;grid-template-columns:minmax(165px,35%) minmax(0,1fr);gap:clamp(20px,3vw,40px);align-items:center}
+.photo-frame{aspect-ratio:1;overflow:hidden;border-radius:60px 6px 6px 6px;background:#eef0e7;display:grid;place-items:center}
+.photo-frame>div{display:grid;justify-items:center;gap:12px;color:var(--olive)}
+.photo-frame img{width:100%;height:100%;min-height:0;object-fit:cover}
+.cart-editor .photo-frame{aspect-ratio:4/3;border-radius:6px}
+.story-editor .photo-frame{aspect-ratio:4/5}
+.gcash-editor .photo-frame{border-radius:6px}
+.gcash-editor img{object-fit:contain;background:white}
+.photo-controls{gap:10px}
+.photo-controls h3{font:30px/1.15 var(--serif);margin:0}
+.photo-controls .eyebrow,.photo-controls p,.photo-controls .field{margin:0}
+.photo-controls input[type=file]{padding:8px;height:auto;min-width:0;max-width:100%}
+.photo-controls input::file-selector-button{border:0;background:#e9ecdf;color:var(--olive);padding:8px 12px;margin-right:10px;border-radius:5px;cursor:pointer}
+.photo-controls .actions{margin-top:6px;display:flex;gap:12px;flex-wrap:wrap}
+.photo-controls small,.photo-controls p,.site-intro p{color:#575f50;font-size:13px}
+.transfer-form,.pay-choice{padding:16px;background:#f1f3ea;border-radius:8px;margin:14px 0;display:grid;gap:12px}
+.transfer-form img{width:min(100%,255px);height:auto}
+.transfer-form button{justify-self:start}
+.pay-choice label{display:flex;align-items:center;gap:10px;cursor:pointer}
+.pay-choice input{width:18px;height:18px;accent-color:var(--olive)}
+@media(max-width:720px){.photo-editor{grid-template-columns:minmax(0,1fr)}.photo-frame{width:100%;max-width:330px;justify-self:center}.photo-controls .actions .btn{width:100%}}

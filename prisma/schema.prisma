@@ -94,6 +94,8 @@ model Order {
   total Int
   paid Int @default(0)
   paymentMethod String?
+  paymentChoice String?
+  gcashReference String? @unique
   payments Json @default("[]")
   pickupDate String?
   pickupTime String?
@@ -166,4 +168,12 @@ model Audit {
   action String
   target String
   createdAt DateTime @default(now())
+}
+
+model SiteImage {
+  slot String @id
+  bytes Bytes
+  alt String
+  phone String?
+  version String @default(cuid())
 }
