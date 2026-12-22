@@ -5,11 +5,12 @@ import {Coffee,ImagePlus,RotateCcw} from 'lucide-react';
 type Photo={src:string,alt?:string,phone?:string};
 export type Photos=Record<string,Photo>;
 const sections=[
+ ['logo','Website logo','A square image works best in the header and footer.'],
  ['hero','Main banner','The first photo visitors see on Home. Keep the subject near the center.'],
  ['cart','Coffee cart','Shown beside the event rental invitation on Home. A landscape photo works best.'],
  ['story','Our story','Shown on the Our story page. Try a portrait of your team or café.']
 ];
-export function SiteEditor({payments=false,openMenu}:{payments?:boolean,openMenu:()=>void}){
+export function SiteEditor({packages=[],payments=false,openMenu}:{packages?:{id:string,name:string}[],payments?:boolean,openMenu:()=>void}){
  const [saved,setSaved]=useState<Photos|null>(null);
  const [error,setError]=useState('');
  const path=payments?'recipient':'photos';
@@ -23,7 +24,7 @@ export function SiteEditor({payments=false,openMenu}:{payments?:boolean,openMenu
   }catch(e){setError((e as Error).message)}
  }
  useEffect(()=>{void load()},[path]);
- const fields=payments?[['gcash','GCash for pickup','Save the owner’s number and matching QR together to offer GCash at checkout. Verify transfers in GCash before recording payment.']]:sections;
+ const fields=payments?[['gcash','GCash for pickup','Save the owner’s number and matching QR together to offer GCash at checkout. Verify transfers in GCash before recording payment.']]:[...sections,...packages.map(p=>['package-'+p.id,p.name,'Shown during coffee cart package selection.'])];
  return <section className="site-editor">
   {!payments&&<div className="site-intro"><p>Preview a photo before publishing. Visitors see the change on their next page load.</p><a href="/" target="_blank" rel="noopener" className="under-link">View website ↗</a></div>}
   {error&&<p className="notice error" role="alert">{error} <button onClick={load}>Retry</button></p>}
@@ -39,7 +40,7 @@ function ImageEditor({slot,title,hint,current,reload}:{slot:string,title:string,
  const [phone,setPhone]=useState(current?.phone||'');
  const input=useRef<HTMLInputElement>(null);
  useEffect(()=>{if(!file){setPreview('');return}const url=URL.createObjectURL(file);setPreview(url);return()=>URL.revokeObjectURL(url)},[file]);
- const src=preview||current?.src||(!qr&&slot!=='cart'?'/images/hero.jpg':'');
+ const src=preview||current?.src||(['hero','story'].includes(slot)?'/images/hero.jpg':'');
  function clear(){setFile(null);setDescription('');if(input.current)input.current.value=''}
  async function save(remove=false){
   if(remove&&!window.confirm(qr?'Remove the QR and number and turn off GCash for pickup?':'Restore the original artwork for '+title+'?'))return;
@@ -59,7 +60,7 @@ function ImageEditor({slot,title,hint,current,reload}:{slot:string,title:string,
   }catch(e){setError((e as Error).message)}finally{setBusy(false)}
  }
  return <form className={'photo-editor '+slot+'-editor'} onSubmit={e=>{e.preventDefault();void save()}}>
-  <div className="photo-frame">{src?<img src={src} alt={preview?'Upload preview':current?.alt||title}/>:<div><Coffee size={38}/>{qr?'No QR uploaded':'Original cart illustration'}</div>}</div>
+  <div className="photo-frame">{src?<img src={src} alt={preview?'Upload preview':current?.alt||title}/>:<div><Coffee size={38}/>{qr?'No QR uploaded':slot==='cart'?'Original cart illustration':'Use original design'}</div>}</div>
   <div className="photo-controls">
    <span className="eyebrow">{file?'Unsaved preview':current?'Live':qr?'Cash only':'Original'}</span>
    <h3>{title}</h3><p>{hint}</p>

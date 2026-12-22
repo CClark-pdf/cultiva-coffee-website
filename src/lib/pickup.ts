@@ -17,10 +17,10 @@ export function slotTimes(schedule:Schedule){
   result.push(String(Math.floor(t/60)).padStart(2,'0')+':'+String(t%60).padStart(2,'0'));
  return result;
 }
-export function pickupSlots(date:string,schedule:Schedule,counts:Map<string,number>,now=new Date()){
+export function pickupSlots(date:string,schedule:Schedule,counts:Map<string,number>,now=new Date(),leadMinutes=PICKUP_LEAD_MINUTES){
  if(!pickupWindow(date,now))return [];
  return slotTimes(schedule).map(time=>({
   time,remaining:Math.max(0,schedule.capacity-(counts.get(time)||0)),
-  available:new Date(date+'T'+time+':00+08:00').getTime()>=now.getTime()+PICKUP_LEAD_MINUTES*60000&&(counts.get(time)||0)<schedule.capacity
+  available:new Date(date+'T'+time+':00+08:00').getTime()>=now.getTime()+leadMinutes*60000&&(counts.get(time)||0)<schedule.capacity
  }));
 }
