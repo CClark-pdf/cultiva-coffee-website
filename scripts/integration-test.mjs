@@ -1,3 +1,4 @@
+import sharp from 'sharp';
 import EmbeddedPostgres from 'embedded-postgres';
 import {PrismaClient} from '@prisma/client';
 import {spawn} from 'node:child_process';
@@ -16,7 +17,12 @@ const env={...process.env,DATABASE_URL:'postgresql://postgres:isolated-test-only
 const run=(args)=>new Promise((resolve,reject)=>{const p=spawn('node',args,{env,stdio:['ignore','ignore','pipe']});let err='';p.stderr.on('data',d=>err+=d);p.on('exit',c=>c===0?resolve():reject(new Error(err)))});
 let server,db,mailServer;const sent=[];let checks=0;
 const check=(name)=>{checks++;console.log('PASS '+name)};
-function client(){let cookie='';return {async call(p,body){const r=await fetch(base+'/api/'+p,{method:body?'POST':'GET',headers:{'Content-Type':'application/json',Origin:base,...(cookie?{Cookie:cookie}:{})},...(body?{body:JSON.stringify(body)}:{})});if(r.headers.get('set-cookie'))cookie=r.headers.get('set-cookie').split(';')[0];return {status:r.status,data:await r.json()}},async upload(productId,photo){const f=new FormData();f.set('productId',productId);f.set('photo',photo);const r=await fetch(base+'/api/menu/image',{method:'POST',headers:{Origin:base,...(cookie?{Cookie:cookie}:{})},body:f});return {status:r.status,data:await r.json()}}}}
+function client(){let cookie='';return {async call(p,body){const r=await fetch(base+'/api/'+p,{method:body?'POST':'GET',headers:{'Content-Type':'application/json',Origin:base,...(cookie?{Cookie:cookie}:{})},...(body?{body:JSON.stringify(body)}:{})});if(r.headers.get('set-cookie'))cookie=r.headers.get('set-cookie').split(';')[0];return {status:r.status,data:await r.json()}},async media(slot,photo,phone=''){
+ const form=new FormData();if(photo)form.set('photo',photo);else form.set('remove','yes');
+ form.set('phone',phone);form.set('alt','Cultiva test photo');
+ const r=await fetch(base+'/api/site-media/'+slot,{method:'POST',headers:{Origin:base,Cookie:cookie},body:form});
+ return r.status;
+},async upload(productId,photo){const f=new FormData();f.set('productId',productId);f.set('photo',photo);const r=await fetch(base+'/api/menu/image',{method:'POST',headers:{Origin:base,...(cookie?{Cookie:cookie}:{})},body:f});return {status:r.status,data:await r.json()}}}}
 try{
  mailServer=http.createServer((req,res)=>{let body='';req.on('data',d=>body+=d);req.on('end',()=>{sent.push(JSON.parse(body));res.writeHead(200,{'Content-Type':'application/json'});res.end('{"id":"test-message"}')})});await new Promise(resolve=>mailServer.listen(0,'127.0.0.1',resolve));env.RESEND_API_URL=`http://127.0.0.1:${mailServer.address().port}/emails`;
  await pg.initialise();await pg.start();await pg.createDatabase('cultiva_test');
@@ -84,7 +90,7 @@ try{
  await staff.call('orders/payment',{id:walkIn.id,amount:walkIn.total,method:'Cash',reference:'QA-walk-in'});
  assert.equal((await staff.call('orders/status',{id:walkIn.id,status:'COMPLETED'})).status,200);
  const refundable=(await staff.call('orders/create',{items:[{id:p.id,qty:1}],pos:true})).data.order;
- assert.equal((await staff.call('orders/payment',{id:refundable.id,amount:refundable.total,method:'GCash',reference:'QA-partial'})).status,200);
+ assert.equal((await admin.call('orders/payment',{id:refundable.id,amount:refundable.total,method:'GCash',reference:'QA-partial'})).status,200);
  assert.equal((await staff.call('orders/payment',{id:refundable.id,amount:1,method:'GCash',reference:'QA-denied',refund:true})).status,403);
  assert.equal((await admin.call('orders/payment',{id:refundable.id,amount:Math.round(refundable.total/2),method:'GCash',reference:'QA-refund',refund:true})).status,200);
  assert.equal((await admin.call('orders/payment',{id:refundable.id,amount:refundable.total,method:'GCash',reference:'QA-too-much',refund:true})).status,400);
@@ -152,6 +158,47 @@ try{
  assert.equal((await admin.upload(productId,new File([png],'test.png',{type:'image/png'}))).status,200);
  const imageResponse=await fetch(base+'/api/menu/image/'+productId);assert.equal(imageResponse.status,200);assert.equal(imageResponse.headers.get('content-type'),'image/png');assert.deepEqual(Buffer.from(await imageResponse.arrayBuffer()),png);
  assert.equal((await anon.call('catalog')).data.products.find(x=>x.id===productId).image,'/api/menu/image/'+productId);check('Admin photo upload validates bytes and persists a public image');
+ const photo=new File([await sharp({create:{width:128,height:110,channels:3,background:'#414b35'}}).png().toBuffer()],'photo.png',{type:'image/png'});
+ const fake=new File(['bad bytes'],'fake.png',{type:'image/png'});
+ assert.equal(await staff.media('hero',photo),403);
+ assert.equal(await customer.media('cart',photo),403);
+ assert.equal(await admin.media('hero',fake),400);
+ for(const slot of ['hero','cart','story'])assert.equal(await admin.media(slot,photo),200);
+ const photos=(await anon.call('site-media/photos')).data;
+ const home=await (await fetch(base)).text();
+ for(const slot of ['hero','cart']){
+  assert.ok(home.includes(photos[slot].src));
+  const image=await fetch(base+photos[slot].src);assert.equal(image.status,200);assert.equal(image.headers.get('Content-Type'),'image/webp');
+ }
+ assert.equal(await admin.media('hero',photo),200);
+ assert.notEqual((await anon.call('site-media/photos')).data.hero.src,photos.hero.src);
+ assert.equal(await admin.media('hero'),200);
+ assert.ok((await (await fetch(base)).text()).includes('/images/hero.jpg'));
+ assert.equal((await anon.call('site-media/photos')).data.story.src,photos.story.src);
+ check('Only Admin can publish valid photos, independently replace them and restore the original homepage');
+ const pickup={items:[{id:p.id,qty:1}],pickupDate,pickupTime:'11:30',paymentChoice:'GCash'};
+ assert.equal(order.paymentChoice,'Cash');
+ assert.equal((await customer.call('orders/create',pickup)).status,409);
+ assert.equal(await staff.media('gcash',photo,'09000000000'),403);
+ assert.equal(await admin.media('gcash',photo,'123'),400);
+ assert.equal(await admin.media('gcash',photo,'09000000000'),200);
+ assert.equal(await admin.media('gcash',fake,'09111111111'),400);
+ assert.equal((await anon.call('site-media/recipient')).status,401);
+ assert.equal((await customer.call('site-media/recipient')).data.phone,'09000000000');
+ assert.equal((await anon.call('site-media/photos')).data.gcash,undefined);
+ const online=(await customer.call('orders/create',pickup)).data.order;
+ const proof={id:online.id,reference:'1234567891234'};
+ assert.equal((await other.call('orders/gcash-reference',proof)).status,403);
+ assert.equal((await customer.call('orders/gcash-reference',proof)).status,200);
+ assert.equal((await customer.call('orders/gcash-reference',proof)).status,409);
+ const second=(await customer.call('orders/create',pickup)).data.order;
+ assert.equal((await customer.call('orders/gcash-reference',{...proof,id:second.id})).status,409);
+ assert.equal((await db.order.findUnique({where:{id:online.id}})).paid,0);
+ assert.equal((await admin.call('orders/payment',{...proof,method:'GCash',amount:online.total})).status,200);
+ assert.equal((await db.order.findUnique({where:{id:online.id}})).paid,online.total);
+ assert.equal(await admin.media('gcash'),200);
+ assert.equal((await anon.call('site-media/options')).data.gcash,false);
+ check('GCash setup is atomic, references are unique and only verified payments change balances');
  assert.equal((await staff.call('users/recover',{id:staffId,currentPassword:testPassword,resetAuthenticator:true})).status,403);
  assert.equal((await admin.call('users/recover',{id:staffId,currentPassword:'wrong',resetAuthenticator:true})).status,403);
  const staffReset=await admin.call('users/recover',{id:staffId,currentPassword:testPassword,resetAuthenticator:true});
