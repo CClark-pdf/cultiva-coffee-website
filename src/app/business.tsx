@@ -3,7 +3,14 @@ import { useEffect, useState } from 'react';
 import { defaults, permissions, offsetDay, type Content, type Offer, type Choice } from '@/lib/shop';
 import { todayManila, peso } from '@/lib/rules';
 import type { reports, ledger } from '@/lib/operations';
-import { ChevronDown, Search, LogOut, Menu, Moon, Sun } from 'lucide-react';
+import {
+  BadgeCheck, Bell, Boxes, CalendarClock, CalendarDays, ChartColumn, ChartPie,
+  ChevronDown, ClipboardCheck, ClipboardList, Clock3, ContactRound, CookingPot,
+  FilePenLine, FolderKanban, History, Images, LayoutDashboard, LogOut, Megaphone,
+  Menu, Monitor, Moon, PackageCheck, QrCode, ReceiptText, Search, Settings,
+  Settings2, ShieldCheck, SlidersHorizontal, Star, Store, Sun, Tags, Timer,
+  UserRoundCog, UsersRound, UtensilsCrossed, Wallet, type LucideIcon,
+} from 'lucide-react';
 
 type Item = { name: string; id: string; available: boolean; options: Choice[] };
 type Toast = (s: string) => void;
@@ -51,7 +58,7 @@ function useLoad<T>(path: string) {
     ),
   };
 }
-export const titles: Record<string, string> = {
+const pageTitles = {
   overview: 'Overview',
   pos: 'Point of sale',
   orders: 'Orders',
@@ -74,19 +81,61 @@ export const titles: Record<string, string> = {
   photos: 'Website photos',
   offers: 'Promotions',
   payments: 'Payment settings',
+  workspace: 'Workspace settings',
   access: 'Staff permissions',
   logs: 'Activity & health',
   profile: 'Account & security',
   updates: 'Updates',
   feedback: 'Reviews',
 };
-const groups: Record<string, string[]> = {
+export const titles: Record<string, string> = pageTitles;
+type PageKey = keyof typeof pageTitles;
+const pageIcons: Record<PageKey, LucideIcon> = {
+  overview: LayoutDashboard,
+  reports: ChartColumn,
+  updates: Bell,
+  pos: Monitor,
+  orders: ClipboardList,
+  prep: CookingPot,
+  verify: BadgeCheck,
+  bookings: CalendarClock,
+  stock: PackageCheck,
+  inventory: Boxes,
+  menu: UtensilsCrossed,
+  variants: SlidersHorizontal,
+  calendar: CalendarDays,
+  pickup: Clock3,
+  customers: UsersRound,
+  users: UserRoundCog,
+  shift: Timer,
+  expenses: ReceiptText,
+  closing: ClipboardCheck,
+  payments: QrCode,
+  cms: FilePenLine,
+  photos: Images,
+  offers: Tags,
+  feedback: Star,
+  workspace: Settings2,
+  access: ShieldCheck,
+  logs: History,
+  profile: ContactRound,
+};
+const groupIcons = {
+  Overview: ChartPie,
+  Operations: Store,
+  Management: FolderKanban,
+  Finance: Wallet,
+  Marketing: Megaphone,
+  Administration: Settings,
+};
+type Group = keyof typeof groupIcons;
+const groups: Record<Group, PageKey[]> = {
   Overview: ['overview', 'reports', 'updates'],
   Operations: ['pos', 'orders', 'prep', 'verify', 'bookings', 'stock', 'inventory'],
   Management: ['menu', 'variants', 'calendar', 'pickup', 'customers', 'users'],
   Finance: ['shift', 'expenses', 'closing', 'payments'],
   Marketing: ['cms', 'photos', 'offers', 'feedback'],
-  Administration: ['access', 'logs', 'profile'],
+  Administration: ['workspace', 'access', 'logs', 'profile'],
 };
 const caps: Record<string, string> = {
   pos: 'POS',
@@ -98,8 +147,56 @@ const caps: Record<string, string> = {
   inventory: 'Equipment',
   closing: 'Closing',
 };
+export function isWebsiteEditor(tab: string) {
+  return tab === 'cms' || tab === 'photos';
+}
+
+export function WorkspaceSettings({
+  enabled, refresh, notify,
+}: {
+  enabled: boolean;
+  refresh: () => void;
+  notify: Toast;
+}) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  async function change() {
+    if (enabled && !confirm('Hide both website editors for all Admin accounts? Published pages and saved drafts will stay in place.')) return;
+    setBusy(true);
+    setError('');
+    try {
+      await request('shop/website-editing', { enabled: !enabled });
+      refresh();
+      notify(enabled ? 'Website editors hidden.' : 'Website editors available under Marketing.');
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <section className="record stack" aria-labelledby="editor-setting">
+      <h3 id="editor-setting">Website editing</h3>
+      <p role="status">
+        {enabled
+          ? 'Website content and Website photos are visible under Marketing. Publish your changes before hiding them.'
+          : 'Website content and Website photos are hidden. Show them again whenever the owner needs to make changes.'}
+      </p>
+      <p className="muted">
+        This setting applies to all Admin accounts. Published content, photos and saved drafts are kept.
+        Promotions and Reviews stay available.
+      </p>
+      {error && <p role="alert" className="notice error">{error}</p>}
+      <button className="btn primary" disabled={busy} onClick={change}>
+        {busy ? 'Saving…' : enabled ? 'Hide website editors' : 'Show website editors'}
+      </button>
+    </section>
+  );
+}
+
 export function Navigation({
   admin,
+  websiteEditing,
   access,
   tab,
   go,
@@ -107,6 +204,7 @@ export function Navigation({
   unread,
 }: {
   admin: boolean;
+  websiteEditing: boolean;
   access: string[];
   tab: string;
   go: (k: string) => void;
@@ -151,39 +249,48 @@ export function Navigation({
               aria-label="Find a page"
             />
           </label>
-          {Object.entries(groups).map(([group, keys]) => {
+          {(Object.keys(groups) as Group[]).map((group) => {
+            const GroupIcon = groupIcons[group];
+            const keys = groups[group];
             const links = keys.filter(
               (k) =>
+                (!isWebsiteEditor(k) || websiteEditing) &&
                 (admin ||
                   ['overview', 'updates', 'profile', 'shift'].includes(k) ||
                   (access.includes(caps[k]) && (k !== 'verify' || access.includes('Orders')))) &&
                 titles[k].toLowerCase().includes(q.toLowerCase()),
             );
             return links.length ? (
-              <details key={group} open={!!q || links.includes(tab) || group === 'Operations' || group === 'Overview'}>
+              <details key={group} open={!!q || links.some((key) => key === tab) || group === 'Operations' || group === 'Overview'}>
                 <summary>
+                  <GroupIcon size={15} strokeWidth={1.8} aria-hidden="true" />
                   {group}
-                  <ChevronDown size={14} />
+                  <ChevronDown className="nav-chevron" size={14} aria-hidden="true" />
                 </summary>
-                {links.map((k) => (
-                  <button
-                    key={k}
-                    className={k === tab ? 'selected' : ''}
-                    onClick={() => {
-                      search('');
-                      go(k);
-                      if (innerWidth <= 760) hide(true);
-                    }}
-                  >
-                    {titles[k]}
-                    {k === 'updates' && unread ? ' (' + unread + ')' : ''}
-                  </button>
-                ))}
+                {links.map((k) => {
+                  const Icon = pageIcons[k];
+                  return (
+                    <button
+                      aria-current={k === tab ? 'page' : undefined}
+                      key={k}
+                      className={k === tab ? 'selected' : ''}
+                      onClick={() => {
+                        search('');
+                        go(k);
+                        if (innerWidth <= 760) hide(true);
+                      }}
+                    >
+                      <Icon size={17} strokeWidth={1.8} aria-hidden="true" />
+                      <span>{titles[k]}</span>
+                      {k === 'updates' && unread > 0 && <span className="nav-count" aria-label={unread + ' unread'}>{unread}</span>}
+                    </button>
+                  );
+                })}
               </details>
             ) : null;
           })}
           <button onClick={logout}>
-            <LogOut size={17} />
+            <LogOut size={17} strokeWidth={1.8} aria-hidden="true" />
             Sign out
           </button>
         </>

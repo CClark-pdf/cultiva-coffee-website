@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { requireWebsiteEditing, setWebsiteEditing, websiteEditingEnabled } from './website-editing';
 import { currentSession } from './auth';
 import { pairings, reviewModel } from './intelligence';
 import { db } from './db';
@@ -194,6 +195,7 @@ export async function extraRead(path: string, params: URLSearchParams) {
   if (path === 'shop/me')
     return {
       sessions: await db.session.count({ where: { userId: u.id, expiresAt: { gt: new Date() }, verified: true } }),
+      ...(u.role === 'ADMIN' ? { websiteEditing: await websiteEditingEnabled() } : {}),
       points: u.points,
       favorites: u.favorites,
       access: u.role === 'ADMIN' ? [...permissions] : u.role === 'STAFF' ? await staffAccess() : [],
@@ -364,6 +366,11 @@ export async function extraWrite(path: string, b: unknown) {
     return { ok: true };
   }
   await requireUser(admin);
+  if (path === 'shop/website-editing') {
+    const { enabled } = z.object({ enabled: z.boolean() }).strict().parse(b);
+    await setWebsiteEditing(u.id, enabled);
+    return { enabled };
+  }
   if (path === 'shop/reopen') {
     const d = z.object({ date: day }).parse(b);
     await db.$transaction(async (tx) => {
@@ -444,19 +451,23 @@ export async function extraWrite(path: string, b: unknown) {
     for (const key of ['facebook', 'instagram', 'maps'])
       if (value[key] && !/^https:\/\/[^\s]+$/i.test(String(value[key])))
         fail('Use a secure https link for ' + key + '.');
-    if (path === 'shop/draft') await saveSetting(u.id, 'draft', value);
-    else
-      await db.$transaction(async (tx) => {
-        await tx.$executeRaw`SELECT pg_advisory_xact_lock(36303)`;
-        const old = await tx.setting.findUnique({ where: { key: 'live' } });
-        for (const [key, data] of [
-          ['previous', old?.value || defaults],
-          ['live', value],
-        ] as const)
-          await tx.setting.upsert({ where: { key }, create: { key, value: data }, update: { value: data } });
-        await tx.setting.deleteMany({ where: { key: 'draft' } });
-        await tx.audit.create({ data: log('CONTENT_PUBLISHED', 'Website') });
-      });
+    await db.$transaction(async (tx) => {
+      await requireWebsiteEditing(tx);
+      if (path === 'shop/draft') {
+        const key = 'draft';
+        await tx.setting.upsert({ where: { key }, create: { key, value }, update: { value } });
+        await tx.audit.create({ data: log('UPDATED_DRAFT', key) });
+        return;
+      }
+      const old = await tx.setting.findUnique({ where: { key: 'live' } });
+      for (const [key, data] of [
+        ['previous', old?.value || defaults],
+        ['live', value],
+      ] as const)
+        await tx.setting.upsert({ where: { key }, create: { key, value: data }, update: { value: data } });
+      await tx.setting.deleteMany({ where: { key: 'draft' } });
+      await tx.audit.create({ data: log('CONTENT_PUBLISHED', 'Website') });
+    });
     return { ok: true };
   }
   fail('Unknown action.', 404);
