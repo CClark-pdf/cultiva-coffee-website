@@ -10,6 +10,7 @@ const tables = [
   'ProductImage',
   'Package',
   'Order',
+  'GuestPickup',
   'Booking',
   'Notification',
   'PickupSchedule',
@@ -72,7 +73,7 @@ try {
     await db.$transaction(async (tx) => {
       if (!data.migration || data.migration !== (await version(tx)))
         throw Error('Migration mismatch. Restore to the same schema revision.');
-      for (const name of [...tables, 'Session', 'PasswordResetToken', 'Attempt']) {
+      for (const name of [...tables, 'GuestChallenge', 'Session', 'PasswordResetToken', 'Attempt']) {
         const table = Prisma.raw('"' + name + '"');
         await tx.$executeRaw`LOCK TABLE ${table} IN ACCESS EXCLUSIVE MODE NOWAIT`;
         // The pickup migration initializes all seven default weekdays before seeding.

@@ -102,6 +102,9 @@ model Package {
 }
 
 model Order {
+  isGuest        Boolean  @default(false)
+  guestDeadline  DateTime?
+  guestPickup    GuestPickup?
   reviews        Review[]
   id             String   @id @default(cuid())
   userId         String?
@@ -263,4 +266,25 @@ model PaymentRef {
   key       String   @id
   orderId   String
   createdAt DateTime @default(now())
+}
+
+model GuestPickup {
+  orderId      String @id
+  order        Order @relation(fields:[orderId], references:[id], onDelete:Cascade)
+  phoneKey     String
+  trackingHash String @unique
+  returnReason String?
+  holdMinutes  Int
+
+  @@index([phoneKey])
+}
+
+model GuestChallenge {
+  phoneKey String @id
+  challenge String @unique
+  codeHash String
+  proofHash String?
+  failures Int @default(0)
+  expiresAt DateTime
+  @@index([expiresAt])
 }

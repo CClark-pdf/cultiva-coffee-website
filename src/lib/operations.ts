@@ -182,7 +182,7 @@ export async function dashboardSummary() {
   const end = new Date(offsetDay(today, 1) + 'T00:00:00+08:00');
   const upcoming = { eventDate: { gte: today }, status: { in: ['CONFIRMED', 'PREPARING', 'READY', 'ONGOING'] } };
   const orderCounts = db.order.groupBy({ by: ['status'], where: { status: { in: ['PENDING','ACCEPTED','PREPARING','READY'] } }, _count: true });
-  const [sales, active, requests, transfers, events, next] = await db.$transaction([
+  const [sales, active, requests, transfers, events, next, held] = await db.$transaction([
     db.order.findMany({
       where: { status: 'COMPLETED', createdAt: { gte: start, lt: end } },
       select: { total: true, createdAt: true },
@@ -192,6 +192,7 @@ export async function dashboardSummary() {
     db.order.count({ where: { gcashReference: { not: null }, paid: 0, status: { notIn: ['CANCELLED','COMPLETED'] } } }),
     db.booking.count({ where: upcoming }),
     db.booking.findFirst({ where: upcoming, orderBy: { eventDate: 'asc' }, select: { eventDate: true, eventTime: true } }),
+    db.order.count({ where: { isGuest: true, status: "PENDING", paymentChoice: "GCash", paid: { lt: db.order.fields.total } } }),
   ]);
   const week = Array.from({ length: 7 }, (_, i) => ({ date: offsetDay(today, i - 6), amount: 0, orders: 0 }));
   for (const sale of sales) {
@@ -204,7 +205,7 @@ export async function dashboardSummary() {
   return {
     week, events, next, requests, transfers,
     active: active.reduce((total, item) => total + item._count, 0),
-    pending: active.find((item) => item.status === 'PENDING')?._count || 0,
+    pending: Math.max(0, (active.find((item) => item.status === 'PENDING')?._count || 0) - held),
     ready: active.find((item) => item.status === 'READY')?._count || 0,
   };
 }
@@ -365,7 +366,12 @@ export async function extraWrite(path: string, b: unknown) {
       const o = await tx.order.findUniqueOrThrow({ where: { id: d.id } });
       if (o.paid || o.gcashReference !== d.reference || ['CANCELLED', 'COMPLETED'].includes(o.status))
         fail('Order changed. Refresh the queue.', 409);
-      await tx.order.update({ where: { id: d.id }, data: { gcashReference: null } });
+      const guest = o.isGuest ? await tx.guestPickup.update({
+        where: { orderId: d.id }, data: { returnReason: d.reason },
+      }) : null;
+      await tx.order.update({ where: { id: d.id }, data: {
+        gcashReference: null, guestDeadline: guest ? new Date(Date.now()+guest.holdMinutes*60000) : null,
+      } });
       if (o.userId)
         await tx.notification.create({
           data: {

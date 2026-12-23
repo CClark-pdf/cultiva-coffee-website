@@ -71,6 +71,7 @@ const pageTitles = {
   variants: 'Product options',
   calendar: 'Availability calendar',
   pickup: 'Pickup hours',
+  orderSettings: 'Order settings',
   users: 'User access',
   customers: 'Customers',
   reports: 'Business reports',
@@ -105,6 +106,7 @@ const pageIcons: Record<PageKey, LucideIcon> = {
   variants: SlidersHorizontal,
   calendar: CalendarDays,
   pickup: Clock3,
+  orderSettings: Settings,
   customers: UsersRound,
   users: UserRoundCog,
   shift: Timer,
@@ -132,7 +134,7 @@ type Group = keyof typeof groupIcons;
 const groups: Record<Group, PageKey[]> = {
   Overview: ['overview', 'reports', 'updates'],
   Operations: ['pos', 'orders', 'prep', 'verify', 'bookings', 'stock', 'inventory'],
-  Management: ['menu', 'variants', 'calendar', 'pickup', 'customers', 'users'],
+  Management: ['menu', 'variants', 'calendar', 'pickup', 'orderSettings', 'customers', 'users'],
   Finance: ['shift', 'expenses', 'closing', 'payments'],
   Marketing: ['cms', 'photos', 'offers', 'feedback'],
   Administration: ['workspace', 'access', 'logs', 'profile'],
@@ -158,6 +160,7 @@ const shortLabels: Partial<Record<PageKey, string>> = {
 export const adminTitle = (key: string) => shortLabels[key as PageKey] || titles[key];
 
 const keywords: Partial<Record<PageKey, string>> = {
+  orderSettings: 'guest checkout otp sms payment limits',
   pos: 'pos new sale checkout', verify: 'gcash transfers', payments: 'gcash qr code',
   bookings: 'rental requests events', inventory: 'inventory equipment', stock: 'stock sold out',
   reports: 'analytics sales trends', updates: 'notifications', prep: 'kitchen',

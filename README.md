@@ -80,3 +80,13 @@ The operator commands below are for a small shop. They hold a full snapshot in m
 
 The integration suite runs a backup and recovery exercise in disposable PostgreSQL databases. Run `npm run build` before `node scripts/integration-test.mjs`.
 
+
+## Guest pickup (off by default)
+
+**More tools → Order settings** shows SMS and GCash readiness. Only Admin can change the guest limits and switch. Guest ordering requires both an SMS key and the shop's GCash QR and number, even if cash is allowed. The default guest limit is ₱1,000 and the default GCash reference window is 15 minutes. Registered customer checkout, POS, rental accounts and team Authenticator enrollment keep their current workflows.
+
+- When the shop is ready, use the Railway service secret settings for `SEMAPHORE_API_KEY`. An optional `SEMAPHORE_SENDERNAME` selects an approved sender. The readiness indicator checks presence only. Confirm sender approval, credits and delivery on a controlled number before enabling the feature publicly. Never paste keys into chat, Admin forms or source control.
+- Guest checkout uses the Semaphore OTP endpoint with a six-digit code, five-minute expiration, five attempts per challenge, a 60-second resend delay, and per-number, per-source and global send limits. Verification provides a single-use ten-minute checkout grant. The service sends the mobile number to the SMS provider and stores a keyed digest for abuse prevention and one-active-order enforcement. Keep the authentication encryption key stable. Update the shop's privacy notice before activation.
+- GCash orders remain on hold until staff verifies the full transaction. Staff must compare the submitted reference and amount against the receiving account. Submitting a reference pauses expiry. Returning a reference opens a fresh window. The Node server sweeps overdue unpaid orders every 30 seconds, with additional checks on order and slot access. The optional cash setting allows preparation before payment. All orders must be paid before completion.
+- Guests should save the private tracking link shown after checkout. Its random token is in the URL fragment and is sent in POST bodies only. The link works for 30 days. It shows a collection QR and code when ready. On completion staff can enter the code or use a keyboard-style QR reader. It is separate from the SMS code. Turning off guest checkout preserves existing tracking and payment submissions.
+- The integration suite preloads a local SMS double only inside its disposable server. No provider credentials or live SMS are used. The encrypted archive includes guest pickup records and excludes verification challenges. Apply migrations before deploying, and use matching schema versions for backups and restores.
