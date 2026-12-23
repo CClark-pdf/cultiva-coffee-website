@@ -4,7 +4,7 @@ import { defaults, permissions, offsetDay, type Content, type Offer, type Choice
 import { todayManila, peso } from '@/lib/rules';
 import type { reports, ledger } from '@/lib/operations';
 import {
-  BadgeCheck, Bell, Boxes, CalendarClock, CalendarDays, ChartColumn, ChartPie,
+  ArrowRight, LayoutGrid, BadgeCheck, Bell, Boxes, CalendarClock, CalendarDays, ChartColumn, ChartPie,
   ChevronDown, ClipboardCheck, ClipboardList, Clock3, ContactRound, CookingPot,
   FilePenLine, FolderKanban, History, Images, LayoutDashboard, LogOut, Megaphone,
   Menu, Monitor, Moon, PackageCheck, QrCode, ReceiptText, Search, Settings,
@@ -88,7 +88,7 @@ const pageTitles = {
   updates: 'Updates',
   feedback: 'Reviews',
 };
-export const titles: Record<string, string> = pageTitles;
+export const titles: Record<string, string> = { ...pageTitles, tools: 'More tools' };
 type PageKey = keyof typeof pageTitles;
 const pageIcons: Record<PageKey, LucideIcon> = {
   overview: LayoutDashboard,
@@ -149,6 +149,57 @@ const caps: Record<string, string> = {
 };
 export function isWebsiteEditor(tab: string) {
   return tab === 'cms' || tab === 'photos';
+}
+
+const primary: PageKey[] = ['overview', 'pos', 'orders', 'bookings', 'menu', 'reports'];
+const shortLabels: Partial<Record<PageKey, string>> = {
+  overview: 'Dashboard', menu: 'Menu', reports: 'Reports',
+};
+export const adminTitle = (key: string) => shortLabels[key as PageKey] || titles[key];
+
+const keywords: Partial<Record<PageKey, string>> = {
+  pos: 'pos new sale checkout', verify: 'gcash transfers', payments: 'gcash qr code',
+  bookings: 'rental requests events', inventory: 'inventory equipment', stock: 'stock sold out',
+  reports: 'analytics sales trends', updates: 'notifications', prep: 'kitchen',
+  offers: 'discounts vouchers', cms: 'homepage', photos: 'homepage images',
+};
+
+export function MoreTools({ websiteEditing, go }: { websiteEditing: boolean; go: (key: string) => void }) {
+  const [query, setQuery] = useState('');
+  const term = query.trim().toLowerCase();
+  const matches = (Object.keys(groups) as Group[]).map(group => ({
+    group,
+    links: groups[group].filter(key => {
+      if (isWebsiteEditor(key) && !websiteEditing) return false;
+      if (!term) return !primary.includes(key) && key !== 'updates';
+      return [group, titles[key], adminTitle(key), keywords[key] || ''].some(label => label.toLowerCase().includes(term));
+    }),
+  })).filter(section => section.links.length);
+  return (
+    <div className="owner-tools">
+      <label className="search">
+        <Search size={17} aria-hidden="true" />
+        <input type="search" aria-label="Find a page" placeholder="Find a page" value={query}
+          onChange={e => setQuery(e.target.value)} />
+      </label>
+      {!matches.length && <p role="status">No matching tools. Try another name.</p>}
+      <div className="tools-grid">
+        {matches.map(({group,links}) => (
+          <section key={group}>
+            <h2>{group}</h2>
+            {links.map(key => {
+              const Icon = pageIcons[key];
+              return <button key={key} onClick={() => go(key)}>
+                <Icon size={17} strokeWidth={1.7} aria-hidden="true" />
+                {key === 'menu' ? titles.menu : adminTitle(key)}
+                <ArrowRight size={14} aria-hidden="true" />
+              </button>;
+            })}
+          </section>
+        ))}
+      </div>
+    </div>
+  );
 }
 
 export function WorkspaceSettings({
@@ -222,10 +273,14 @@ export function Navigation({
     document.body.classList.toggle('night', dark);
     return () => document.body.classList.remove('night');
   }, [dark]);
+  function openPage(key: string) {
+    go(key);
+    if (innerWidth <= 760) hide(true);
+  }
   return (
-    <aside className={'sidebar shop-nav ' + (hidden ? 'compact-nav' : '')}>
+    <aside className={'sidebar shop-nav ' + (admin ? 'owner-nav ' : '') + (hidden ? 'compact-nav' : '')}>
       <div className="nav-tools">
-        <button aria-label="Toggle navigation" onClick={() => hide(!hidden)}>
+        <button aria-label="Toggle navigation" aria-expanded={!hidden} onClick={() => hide(!hidden)}>
           <Menu size={19} />
         </button>
         <button
@@ -238,7 +293,25 @@ export function Navigation({
           {dark ? <Sun size={18} /> : <Moon size={18} />}
         </button>
       </div>
-      {!hidden && (
+      {!hidden && admin && (
+        <nav aria-label="Admin pages">
+          {primary.map(key => {
+            const Icon = pageIcons[key];
+            return (
+              <button key={key} aria-current={tab === key ? 'page' : undefined}
+                className={tab === key ? 'selected' : ''} onClick={() => openPage(key)}>
+                <Icon size={18} strokeWidth={1.8} aria-hidden="true" />
+                {adminTitle(key)}
+              </button>
+            );
+          })}
+          <button className={!primary.some(key => key === tab) && tab !== 'updates' ? 'selected' : ''}
+            aria-current={tab === 'tools' ? 'page' : undefined} onClick={() => openPage('tools')}>
+            <LayoutGrid size={18} aria-hidden="true" />More tools
+          </button>
+        </nav>
+      )}
+      {!hidden && !admin && (
         <>
           <label className="search">
             <Search size={15} />
@@ -289,12 +362,12 @@ export function Navigation({
               </details>
             ) : null;
           })}
-          <button onClick={logout}>
-            <LogOut size={17} strokeWidth={1.8} aria-hidden="true" />
-            Sign out
-          </button>
         </>
       )}
+      {!hidden && <button onClick={logout}>
+        <LogOut size={17} strokeWidth={1.8} aria-hidden="true" />
+        Sign out
+      </button>}
     </aside>
   );
 }
@@ -339,7 +412,7 @@ function Editor({ config, notify, reload }: { config: Config; notify: Toast; rel
     };
     const guard = (e: MouseEvent) => {
       if (
-        (e.target as Element).closest('.shop-nav details button, .shop-nav > button') &&
+        (e.target as Element).closest('.shop-nav details button, .shop-nav nav button, .shop-nav > button, .owner-bell, .back-tools') &&
         !confirm('Discard your unsaved website changes?')
       ) {
         e.preventDefault();

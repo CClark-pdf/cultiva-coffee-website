@@ -175,6 +175,40 @@ export async function reports(from: string, to: string) {
     })),
   };
 }
+// The owner landing page uses small aggregates, independent of the detailed reports.
+export async function dashboardSummary() {
+  const today = todayManila();
+  const start = new Date(offsetDay(today, -6) + 'T00:00:00+08:00');
+  const end = new Date(offsetDay(today, 1) + 'T00:00:00+08:00');
+  const upcoming = { eventDate: { gte: today }, status: { in: ['CONFIRMED', 'PREPARING', 'READY', 'ONGOING'] } };
+  const orderCounts = db.order.groupBy({ by: ['status'], where: { status: { in: ['PENDING','ACCEPTED','PREPARING','READY'] } }, _count: true });
+  const [sales, active, requests, transfers, events, next] = await db.$transaction([
+    db.order.findMany({
+      where: { status: 'COMPLETED', createdAt: { gte: start, lt: end } },
+      select: { total: true, createdAt: true },
+    }),
+    orderCounts,
+    db.booking.count({ where: { status: 'PENDING' } }),
+    db.order.count({ where: { gcashReference: { not: null }, paid: 0, status: { notIn: ['CANCELLED','COMPLETED'] } } }),
+    db.booking.count({ where: upcoming }),
+    db.booking.findFirst({ where: upcoming, orderBy: { eventDate: 'asc' }, select: { eventDate: true, eventTime: true } }),
+  ]);
+  const week = Array.from({ length: 7 }, (_, i) => ({ date: offsetDay(today, i - 6), amount: 0, orders: 0 }));
+  for (const sale of sales) {
+    const bucket = week.find((d) => d.date === todayManila(sale.createdAt));
+    if (bucket) {
+      bucket.amount += sale.total;
+      bucket.orders++;
+    }
+  }
+  return {
+    week, events, next, requests, transfers,
+    active: active.reduce((total, item) => total + item._count, 0),
+    pending: active.find((item) => item.status === 'PENDING')?._count || 0,
+    ready: active.find((item) => item.status === 'READY')?._count || 0,
+  };
+}
+
 export async function extraRead(path: string, params: URLSearchParams) {
   if (path === 'shop/pairs') {
     const orders = await db.order.findMany({
@@ -212,6 +246,7 @@ export async function extraRead(path: string, params: URLSearchParams) {
     };
   }
   await requireUser(admin);
+  if (path === 'shop/dashboard') return dashboardSummary();
   if (path === 'shop/cms')
     return {
       live: await shopContent(),
