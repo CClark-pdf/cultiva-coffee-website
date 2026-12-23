@@ -1,3 +1,5 @@
+import { guestAccess, guestRead, guestWrite, reserveGuest, validatePickup } from '@/lib/guest';
+import { expireGuests } from '@/lib/guest-expiry';
 import { NextRequest, NextResponse } from 'next/server';
 import crypto from 'node:crypto';
 import { cookies } from 'next/headers';
@@ -39,6 +41,8 @@ const audit=async(actor:string,action:string,target:string)=>db.audit.create({da
 const json=(data:unknown,status=200)=>NextResponse.json(data,{status,headers:{'Cache-Control':'no-store'}});
 async function emailUpdate(userId:string,subject:string,message:string){if(!updatesReady())return;try{const customer=await db.user.findUnique({where:{id:userId},select:{email:true,active:true}});if(customer?.active)await sendCustomerUpdate(customer.email,subject,message)}catch(e){console.error('Customer update email failed:',e instanceof Error?e.message:'Unknown error')}}
 async function read(path:string,req:NextRequest){
+ if(path.startsWith('guest/'))return guestRead(path);
+ if(path==='pickup/availability'||path.startsWith('orders')||path==='shop/dashboard')await expireGuests();
  if(path.startsWith('shop/'))return extraRead(path,req.nextUrl.searchParams);
  if(path==='setup/status')return {available:!!process.env.ADMIN_SETUP_TOKEN&&await db.user.count({where:{role:'ADMIN'}})===0};
  if(path==='auth/recovery/status')return {available:recoveryReady()};
@@ -65,7 +69,7 @@ async function read(path:string,req:NextRequest){
  const statuses=view==='Active'?active:view&&['Pending','Ready','Completed'].includes(view)?[view.toUpperCase()]:undefined;
  const orders=await db.order.findMany({where:u.role==='CUSTOMER'?{userId:u.id}:statuses?{status:{in:statuses}}:{},orderBy:{createdAt:'desc'},take:statuses&&view!=='Completed'?undefined:200});return {orders:u.role==='CUSTOMER'?orders.map(({payments,...order})=>order):u.role==='STAFF'&&!(await staffAccess()).includes('Payments')?orders.map(({payments,gcashReference,...order})=>order):orders};}
  if(path==='pickup/schedule'){await requireUser(['ADMIN']);return {schedule:await db.pickupSchedule.findMany({orderBy:{weekday:'asc'}})};}
- if(path==='orders/prep'){await enforce(u.role,'Orders');await requireUser(ops);return {orders:await db.order.findMany({omit:{payments:true,gcashReference:true},where:{status:{in:['PENDING','ACCEPTED','PREPARING','READY']}},orderBy:{createdAt:'desc'},take:200})};}
+ if(path==='orders/prep'){await enforce(u.role,'Orders');await requireUser(ops);return {orders:await db.order.findMany({omit:{payments:true,gcashReference:true},where:{status:{in:['PENDING','ACCEPTED','PREPARING','READY']},OR:[{isGuest:false},{paymentChoice:'Cash'},{paid:{equals:db.order.fields.total}}]},orderBy:{createdAt:'desc'},take:200})};}
  if(path==='notifications')return {notifications:await db.notification.findMany({where:{userId:u.id},orderBy:{createdAt:'desc'},take:30})};
  if(path==='equipment/events'){await requireUser(ops);await enforce(u.role,'Equipment');return {bookings:await db.booking.findMany({where:{status:{in:['CONFIRMED','PREPARING','READY']}},select:{name:true,id:true,status:true,eventDate:true},orderBy:{eventDate:'asc'}})}}
  if(path==='bookings')await enforce(u.role,'Reservations');if(path==='bookings'){
@@ -96,6 +100,10 @@ async function read(path:string,req:NextRequest){
  fail(404,'Page not found.');
 }
 async function write(path:string,b:unknown){
+ if(path==='guest/track'||path==='guest/recipient'||path==='guest/create'||path==='guest/reference'||path.startsWith('orders/')||path==='pickup/schedule/save')await expireGuests();
+ if(path==='guest/create'||path==='orders/create')return createOrder(b,path==='guest/create');
+ if(path==='guest/reference'||path==='orders/gcash-reference')return submitReference(b,path==='guest/reference');
+ if(path.startsWith('guest/'))return guestWrite(path,b);
  if(path.startsWith('shop/'))return extraWrite(path,b);
  if(path==='auth/setup'){
   const token=process.env.ADMIN_SETUP_TOKEN;
@@ -169,71 +177,16 @@ async function write(path:string,b:unknown){
   });
   return {ok:true};
  }
- if(path==='orders/create'){
-  const d=z.object({note:z.string().trim().max(300).default(''),requestId:z.string().uuid().optional(),promo:z.string().trim().max(30).default(''),points:z.number().int().min(0).max(1000000).default(0),expected:money.optional(),items:z.array(z.object({id,details:z.string().max(2000).optional(),choices:z.array(z.number().int().min(0).max(99)).max(30).default([]),qty:z.number().int().min(1).max(30)})).min(1).max(50),customerName:name.optional(),pos:z.boolean().optional(),paymentChoice:z.enum(['Cash','GCash']).default('Cash'),pickupDate:z.string().optional(),pickupTime:z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/).optional()}).parse(b);
-  if(d.pos){await requireUser(ops);await enforce(u.role,'POS')}else await requireUser(['CUSTOMER']);
-  if(!d.pos&&d.paymentChoice==='GCash'){
-   if(u.role!=='CUSTOMER')fail(403,'Sign in as a customer to pay online.');
-   if(!await db.siteImage.count({where:{slot:'gcash'}}))fail(409,'GCash is unavailable. Choose cash on pickup.');
-  }
-  if(!d.pos&&(!d.pickupDate||!d.pickupTime||!pickupWindow(d.pickupDate)))fail(400,'Choose an available pickup date and time within the next 14 days.');
-  const products=await db.product.findMany({where:{id:{in:d.items.map(i=>i.id)},available:true}});
-  const items=d.items.map(i=>{const p=products.find(p=>p.id===i.id);if(!p)fail(400,'An item is no longer available. Please update your cart.');const opts=i.choices.map(index=>(p.options as Choice[])[index]);
-   if(opts.some(x=>!x)||new Set(opts.map(x=>x.group)).size!==opts.length||i.details!==undefined&&opts.map(x=>x.label).join(', ')!==i.details)fail(400,'Invalid customization. Choose your options again.');
-   return {id:p.id,name:p.name,category:p.category,choices:i.choices,details:opts.map(x=>x.label).join(', '),price:p.price+opts.reduce((a,x)=>a+x.price,0),qty:i.qty}});
-  const quote=calculate(items,await offers(),d.promo,d.points,todayManila());
-  const total=quote.total;
-  if(d.promo&&!quote.offer)fail(400,'Promo expired or not applicable to this bag.');
-  if(total>100000000||d.expected!==undefined&&d.expected!==total)fail(409,'Price changed. Refresh your bag before ordering.');
-  if(d.points&&(d.pos||u.role!=='CUSTOMER'||d.points!==quote.used))fail(400,'Check your rewards balance.');
-  const lead=d.pos?0:(await shopContent()).prepMinutes;
-  const order=await db.$transaction(async tx=>{
-   if(d.points&&!(await tx.user.updateMany({where:{id:u.id,points:{gte:d.points}},data:{points:{decrement:d.points}}})).count)fail(409,'Insufficient points.');
-   if(!d.pos){
-    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${'schedule:'+weekdayFor(d.pickupDate!)}))`;
-    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${'pickup:'+d.pickupDate+':'+d.pickupTime}))`;
-    const schedule=await tx.pickupSchedule.findUnique({where:{weekday:weekdayFor(d.pickupDate!)}});
-    if(!schedule)fail(409,'Pickup hours are unavailable. Choose another day.');
-    const taken=await tx.order.count({where:{pickupDate:d.pickupDate,pickupTime:d.pickupTime,status:{not:'CANCELLED'}}});
-    const slot=pickupSlots(d.pickupDate!,schedule,new Map<string,number>([[d.pickupTime!,taken]]),new Date(),lead).find(s=>s.time===d.pickupTime);
-    if(!slot?.available)fail(409,'This pickup slot is full or no longer available. Choose another time.');
-   }
-   const created=await tx.order.create({data:{userId:d.pos?null:u.id,customerName:d.pos?d.customerName||'Walk-in customer':u.name,requestId:d.requestId,discount:quote.discount,note:d.note,promo:quote.offer?.code,usedPoints:d.points,channel:d.pos?'POS':'PICKUP',paymentChoice:d.pos?null:d.paymentChoice,items,total,status:d.pos?'ACCEPTED':'PENDING',pickupDate:d.pos?null:d.pickupDate,pickupTime:d.pos?null:d.pickupTime}});
-   if(!d.pos){
-    await tx.notification.create({data:{userId:u.id,title:'Pickup order received',message:`Order #${created.id.slice(-6).toUpperCase()} is scheduled for ${d.pickupDate} at ${d.pickupTime}. Track it in My Orders.`}});
-    const team=await tx.user.findMany({where:{role:{in:ops},active:true},select:{id:true}});
-    if(team.length)await tx.notification.createMany({data:team.map(member=>({userId:member.id,title:'New pickup order',message:`Pickup for ${d.pickupDate} at ${d.pickupTime} · ${u.name} · Order #${created.id.slice(-6).toUpperCase()}.`}))});
-   }
-   await tx.audit.create({data:{actor:u.id,action:d.pos?'POS_ORDER_CREATED':'PICKUP_ORDER_CREATED',target:created.id}});
-   return created;
-  });
-  if(!d.pos)await emailUpdate(u.id,'CULTIVA pickup order received',`Your order #${order.id.slice(-6).toUpperCase()} is scheduled for ${d.pickupDate} at ${d.pickupTime}. You can follow its progress in My Orders.`);
-  return {order};
- }
- if(path==='orders/status'){await enforce(u.role,'Orders');const d=z.object({id,status:z.string()}).parse(b);const o=await db.order.findUniqueOrThrow({where:{id:d.id}});if(u.role==='CUSTOMER'&&(o.userId!==u.id||o.status!=='PENDING'||d.status!=='CANCELLED'||o.gcashReference))fail(403,'You can cancel only your own pending, unpaid orders.');
+ if(path==='orders/status'){await enforce(u.role,'Orders');const d=z.object({id,status:z.string(),pickupCode:z.string().max(32).optional()}).parse(b);const o=await db.order.findUniqueOrThrow({where:{id:d.id}});if(u.role==='CUSTOMER'&&(o.userId!==u.id||o.status!=='PENDING'||d.status!=='CANCELLED'||o.gcashReference))fail(403,'You can cancel only your own pending, unpaid orders.');
+ if(o.isGuest&&o.status==='READY'&&d.status==='COMPLETED')await validatePickup(o.id,d.pickupCode);
  const earn=(await shopContent()).earnEvery;
  if(!canTransition(orderTransitions,o.status,d.status))fail(400,'Invalid order status change.');if(d.status==='COMPLETED'&&o.paid<o.total)fail(400,'Record full payment before completing this order.');if(d.status==='CANCELLED'&&o.paid>0)fail(400,'Refund the recorded payment before cancellation.');await db.$transaction(async tx=>{await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${d.id}))`;const current=await tx.order.findUniqueOrThrow({where:{id:d.id}});if(current.status!==o.status)fail(409,'Order changed. Please refresh.');if(d.status==='COMPLETED'&&current.paid<current.total)fail(400,'Record full payment before completing this order.');if(d.status==='CANCELLED'&&current.paid>0)fail(400,'Refund the recorded payment before cancellation.');if(d.status==='CANCELLED'&&current.gcashReference&&current.payments instanceof Array&&!current.payments.length)fail(409,'Resolve the submitted transfer first.');
+ if(current.isGuest&&current.paymentChoice==='GCash'&&current.paid<current.total&&d.status!=='CANCELLED')fail(409,'Verify full GCash payment before preparing this guest order.');
  const earnedPoints=current.userId&&d.status==='COMPLETED'&&earn?Math.floor(current.total/(100*earn)):0;
  if(current.userId)await tx.user.update({where:{id:current.userId},data:{points:{increment:d.status==='CANCELLED'?current.usedPoints:earnedPoints}}});
- await tx.order.update({where:{id:d.id},data:{status:d.status,earnedPoints}});if(current.userId)await tx.notification.create({data:{userId:current.userId,title:'Pickup order updated',message:`Order #${current.id.slice(-6).toUpperCase()} is now ${d.status.toLowerCase()}. ${d.status==='READY'?'You can pick it up now.':''}`}});await tx.audit.create({data:{actor:u.id,action:'ORDER_'+d.status,target:d.id}})});if(o.userId)await emailUpdate(o.userId,'CULTIVA order update',`Your pickup order #${o.id.slice(-6).toUpperCase()} is now ${d.status.toLowerCase()}. ${d.status==='READY'?'You can pick it up now.':''}`);return {ok:true};}
- if(path==='orders/gcash-reference'){
-  await requireUser(['CUSTOMER']);
-  const d=z.object({id,reference:z.string().trim().regex(/^[0-9]{8,20}$/,'Enter your GCash reference number (8–20 digits).')}).parse(b);
-  await db.$transaction(async tx=>{
-   await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${d.id}))`;
-   const order=await tx.order.findUniqueOrThrow({where:{id:d.id}});
-   if(order.userId!==u.id||order.channel!=='PICKUP'||order.paymentChoice!=='GCash')fail(403,'This order does not accept a GCash reference.');
-   if(order.paid||['COMPLETED','CANCELLED'].includes(order.status)||order.gcashReference)fail(409,'This order has changed. Check your payment status before trying again.');
-   await tx.$executeRaw`SELECT pg_advisory_xact_lock(36302)`;
-   if(await tx.paymentRef.findUnique({where:{key:d.reference}}))fail(409,'This reference was already used.');
-   await tx.order.update({where:{id:d.id},data:{gcashReference:d.reference}});
-   const team=await tx.user.findMany({where:{role:{in:ops},active:true},select:{id:true}});
-   if(team.length)await tx.notification.createMany({data:team.map(member=>({userId:member.id,title:'GCash payment to verify',message:'Check the transfer for order #'+d.id.slice(-6).toUpperCase()+' in GCash before recording payment.'}))});
-   await tx.audit.create({data:{actor:u.id,action:'GCASH_REFERENCE_SUBMITTED',target:d.id}});
-  });
-  return {ok:true};
- }
+ await tx.order.update({where:{id:d.id},data:{status:d.status,earnedPoints,guestDeadline:null}});if(current.userId)await tx.notification.create({data:{userId:current.userId,title:'Pickup order updated',message:`Order #${current.id.slice(-6).toUpperCase()} is now ${d.status.toLowerCase()}. ${d.status==='READY'?'You can pick it up now.':''}`}});await tx.audit.create({data:{actor:u.id,action:'ORDER_'+d.status,target:d.id}})});if(o.userId)await emailUpdate(o.userId,'CULTIVA order update',`Your pickup order #${o.id.slice(-6).toUpperCase()} is now ${d.status.toLowerCase()}. ${d.status==='READY'?'You can pick it up now.':''}`);return {ok:true};}
  if(path==='orders/payment'){await enforce(u.role,'Payments');await requireUser(ops);const d=z.object({id,amount:money,method:z.enum(['Cash','GCash','Bank transfer']),reference:z.string().trim().min(2).max(100),refund:z.boolean().optional()}).parse(b);if(!d.amount)fail(400,'Enter a positive payment amount.');if(u.role==='STAFF')await enforce(u.role,'Orders');if(d.refund)await requireUser(['ADMIN']);await db.$transaction(async tx=>{await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${d.id}))`;const o=await tx.order.findUniqueOrThrow({where:{id:d.id}});if(o.status==='CANCELLED')fail(400,'This order is cancelled.');const paid=o.paid+(d.refund?-d.amount:d.amount);if(paid<0||paid>o.total)fail(400,'Payment exceeds the outstanding balance or refund exceeds collections.');if(!d.refund&&!o.paid&&o.gcashReference&&(d.method!=='GCash'||d.reference!==o.gcashReference))fail(409,'Verify the submitted reference or return it to the customer first.');
+ if(o.isGuest&&!d.refund&&(d.method!==o.paymentChoice||paid!==o.total||(d.method==='GCash'&&!o.gcashReference)))fail(409,'Verify the full guest payment using the selected payment method and submitted reference.');
  await paymentGuard(tx,d);
  let earnedPoints=o.earnedPoints;
  if(d.refund&&o.status==='COMPLETED'&&o.userId&&earnedPoints){
@@ -241,7 +194,7 @@ async function write(path:string,b:unknown){
   await tx.$executeRaw`UPDATE "User" SET points=GREATEST(0,points-${reduction}::integer) WHERE id=${o.userId}`;
   earnedPoints-=reduction;
  }
- const payments=o.payments as Prisma.JsonArray;await tx.order.update({where:{id:d.id},data:{paid,earnedPoints,paymentMethod:d.method,payments:[...payments,{amount:d.refund?-d.amount:d.amount,method:d.method,reference:d.reference,at:new Date().toISOString(),by:u.name,actorId:u.id}]}});await tx.audit.create({data:{actor:u.id,action:d.refund?'ORDER_REFUND':'ORDER_PAYMENT',target:d.id+':'+d.amount+':'+d.reference}});});return {ok:true};}
+ const payments=o.payments as Prisma.JsonArray;await tx.order.update({where:{id:d.id},data:{paid,earnedPoints,guestDeadline:null,paymentMethod:d.method,payments:[...payments,{amount:d.refund?-d.amount:d.amount,method:d.method,reference:d.reference,at:new Date().toISOString(),by:u.name,actorId:u.id}]}});await tx.audit.create({data:{actor:u.id,action:d.refund?'ORDER_REFUND':'ORDER_PAYMENT',target:d.id+':'+d.amount+':'+d.reference}});});return {ok:true};}
  if(path==='bookings/create'){await requireUser(['CUSTOMER']);const config=await shopContent();const d=z.object({expected:money.optional(),extraHours:z.number().int().min(0).max(8).default(0),agreement:z.string().max(2400),packageId:id,eventDate:date,eventTime:z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/),eventType:z.string().min(2).max(80),venue:z.string().trim().min(10).max(500),name,phone:z.string().regex(/^09\d{9}$/,'Use an 11-digit Philippine mobile number starting with 09.'),guests:z.number().int().min(1).max(1000),notes:z.string().max(1000).optional()}).parse(b);const result=await db.$transaction(async tx=>{await tx.$executeRaw`SELECT pg_advisory_xact_lock(921773)`;const p=await tx.package.findUniqueOrThrow({where:{id:d.packageId}});if(!p.active)fail(400,'Package is unavailable.');if(d.guests>p.servings)fail(400,'Choose a package with enough servings for your guests.');if(new Date(d.eventDate+'T'+d.eventTime+':00+08:00').getTime()<Date.now())fail(400,'Choose a future event time.');if(await tx.blockedDate.findUnique({where:{date:d.eventDate}})||await tx.booking.findFirst({where:{eventDate:d.eventDate,status:{in:reservedStatuses}}}))fail(409,'This date is no longer available. Choose another date.');if(await tx.booking.findFirst({where:{userId:u.id,eventDate:d.eventDate,status:'PENDING'}}))fail(409,'You already have a pending request for this date.');const {packageId,expected,...data}=d;if(d.agreement!==config.policy)fail(409,'Booking terms changed. Refresh before submitting.');if(d.extraHours&&!config.extraRate)fail(400,'Extra hours are unavailable.');const packagePrice=p.price+config.extraRate*d.extraHours;if(expected!==undefined&&expected!==packagePrice+p.transportFee)fail(409,'Package price changed. Refresh the quote before submitting.');
  if(packagePrice+p.transportFee>100000000)fail(400,'Package total is too high.');const booking=await tx.booking.create({data:{...data,userId:u.id,packageName:p.name,agreement:d.agreement||'',packagePrice,transportFee:p.transportFee,total:packagePrice+p.transportFee}});await tx.notification.create({data:{userId:u.id,title:'Coffee cart request received',message:`Your request for ${d.eventDate} is under review. A verified deposit is required before confirmation.`,bookingId:booking.id}});const team=await tx.user.findMany({where:{role:{in:ops},active:true},select:{id:true}});if(team.length)await tx.notification.createMany({data:team.map(member=>({userId:member.id,title:'New coffee cart request',message:`${d.name} requested ${d.eventDate}. Review the reservation.`,bookingId:booking.id}))});await tx.audit.create({data:{actor:u.id,action:'BOOKING_REQUESTED',target:booking.id}});return {booking};});await emailUpdate(u.id,'CULTIVA coffee cart request received',`Your request for ${d.eventDate} has been received. Review the price breakdown and status in My Reservations.`);return result;}
  if(path==='bookings/status'){await enforce(u.role,'Reservations');const d=z.object({id,status:z.string()}).parse(b);await db.$transaction(async tx=>{await tx.$executeRaw`SELECT pg_advisory_xact_lock(921773)`;const booking=await tx.booking.findUniqueOrThrow({where:{id:d.id}});if(u.role==='CUSTOMER'){if(booking.userId!==u.id||booking.status!=='PENDING'||d.status!=='CANCELLED')fail(403,'You can cancel only your own pending requests.');}else if(d.status==='CONFIRMED'||d.status==='CANCELLED'){if(u.role!=='ADMIN')fail(403,'Admin approval required.');}if(!canTransition(bookingTransitions,booking.status,d.status))fail(400,'Invalid booking status change.');if(d.status==='CONFIRMED'){if(booking.eventDate<todayManila())fail(400,'Past dates cannot be confirmed.');if(booking.paid<Math.ceil(booking.total/2))fail(400,'Verify at least a 50% deposit before confirmation.');if(await tx.blockedDate.findUnique({where:{date:booking.eventDate}})||await tx.booking.findFirst({where:{id:{not:d.id},eventDate:booking.eventDate,status:{in:reservedStatuses}}}))fail(409,'This date is already reserved or blocked.');}if(d.status==='COMPLETED'&&booking.paid<booking.total)fail(400,'Record full payment before completion.');if(d.status==='CANCELLED'&&booking.paid>0)fail(400,'Record a refund before cancellation.');if(['COMPLETED','CANCELLED'].includes(d.status)&&await tx.allocation.count({where:{bookingId:d.id,returned:false}}))fail(400,'Record equipment returns first.');await tx.booking.update({where:{id:d.id},data:{status:d.status}});if(u.role==='CUSTOMER'){const team=await tx.user.findMany({where:{role:{in:ops},active:true},select:{id:true}});if(team.length)await tx.notification.createMany({data:team.map(member=>({userId:member.id,title:'Reservation cancelled',message:`${booking.name} cancelled the request for ${booking.eventDate}.`,bookingId:booking.id}))});}else await tx.notification.create({data:{userId:booking.userId,title:'Coffee cart reservation updated',message:`Your reservation for ${booking.eventDate} is now ${d.status.toLowerCase()}.`,bookingId:booking.id}});await tx.audit.create({data:{actor:u.id,action:'BOOKING_'+d.status,target:d.id}});});if(u.role!=='CUSTOMER'){const booking=await db.booking.findUnique({where:{id:d.id},select:{userId:true,eventDate:true}});if(booking)await emailUpdate(booking.userId,'CULTIVA cart reservation update',`Your coffee cart reservation for ${booking.eventDate} is now ${d.status.toLowerCase()}. See My Reservations for your quote and remaining balance.`)}return {ok:true};}
@@ -257,6 +210,74 @@ async function write(path:string,b:unknown){
  if(path==='users/active'){await requireUser(['ADMIN']);const d=z.object({id,active:z.boolean()}).parse(b);if(d.id===u.id)fail(400,'You cannot deactivate your own account.');await db.user.update({where:{id:d.id},data:{active:d.active}});await db.session.deleteMany({where:{userId:d.id}});await audit(u.id,'USER_ACTIVE_'+d.active,d.id);return {ok:true};}
  fail(404,'Action not found.');
 }
+async function createOrder(b:unknown,guest:boolean){
+  const u=guest?null:await requireUser();
+  const d=z.object({note:z.string().trim().max(300).default(''),requestId:z.string().uuid().optional(),promo:z.string().trim().max(30).default(''),points:z.number().int().min(0).max(1000000).default(0),expected:money.optional(),items:z.array(z.object({id,details:z.string().max(2000).optional(),choices:z.array(z.number().int().min(0).max(99)).max(30).default([]),qty:z.number().int().min(1).max(30)})).min(1).max(50),customerName:name.optional(),pos:z.boolean().optional(),paymentChoice:z.enum(['Cash','GCash']).default('Cash'),pickupDate:z.string().optional(),pickupTime:z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/).optional()}).parse(b);
+  if(guest){
+   if(d.pos||d.points||!d.customerName||d.expected===undefined)fail(400,'Use guest pickup without rewards and include your name and total.');
+  }else if(d.pos){await requireUser(ops);await enforce(u!.role,'POS')}else await requireUser(['CUSTOMER']);
+  if(!d.pos&&d.paymentChoice==='GCash'){
+   if(!guest&&u?.role!=='CUSTOMER')fail(403,'Sign in as a customer to pay online.');
+   if(!await db.siteImage.count({where:{slot:'gcash'}}))fail(409,'GCash is unavailable. Choose cash on pickup.');
+  }
+  if(!d.pos&&(!d.pickupDate||!d.pickupTime||!pickupWindow(d.pickupDate)))fail(400,'Choose an available pickup date and time within the next 14 days.');
+  const products=await db.product.findMany({where:{id:{in:d.items.map(i=>i.id)},available:true}});
+  const items=d.items.map(i=>{const p=products.find(p=>p.id===i.id);if(!p)fail(400,'An item is no longer available. Please update your cart.');const opts=i.choices.map(index=>(p.options as Choice[])[index]);
+   if(opts.some(x=>!x)||new Set(opts.map(x=>x.group)).size!==opts.length||i.details!==undefined&&opts.map(x=>x.label).join(', ')!==i.details)fail(400,'Invalid customization. Choose your options again.');
+   return {id:p.id,name:p.name,category:p.category,choices:i.choices,details:opts.map(x=>x.label).join(', '),price:p.price+opts.reduce((a,x)=>a+x.price,0),qty:i.qty}});
+  const quote=calculate(items,await offers(),d.promo,d.points,todayManila());
+  const total=quote.total;
+  if(d.promo&&!quote.offer)fail(400,'Promo expired or not applicable to this bag.');
+  if(total>100000000||d.expected!==undefined&&d.expected!==total)fail(409,'Price changed. Refresh your bag before ordering.');
+  if(d.points&&(d.pos||u?.role!=='CUSTOMER'||d.points!==quote.used))fail(400,'Check your rewards balance.');
+  const lead=d.pos?0:(await shopContent()).prepMinutes;
+  const order=await db.$transaction(async tx=>{
+   const guestFields=guest?await reserveGuest(tx,b,total,d.paymentChoice):{};
+   if(d.points&&!(await tx.user.updateMany({where:{id:u!.id,points:{gte:d.points}},data:{points:{decrement:d.points}}})).count)fail(409,'Insufficient points.');
+   if(!d.pos){
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${'schedule:'+weekdayFor(d.pickupDate!)}))`;
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${'pickup:'+d.pickupDate+':'+d.pickupTime}))`;
+    const schedule=await tx.pickupSchedule.findUnique({where:{weekday:weekdayFor(d.pickupDate!)}});
+    if(!schedule)fail(409,'Pickup hours are unavailable. Choose another day.');
+    const taken=await tx.order.count({where:{pickupDate:d.pickupDate,pickupTime:d.pickupTime,status:{not:'CANCELLED'}}});
+    const slot=pickupSlots(d.pickupDate!,schedule,new Map<string,number>([[d.pickupTime!,taken]]),new Date(),lead).find(s=>s.time===d.pickupTime);
+    if(!slot?.available)fail(409,'This pickup slot is full or no longer available. Choose another time.');
+   }
+   const created=await tx.order.create({data:{...guestFields,userId:d.pos?null:u?.id,customerName:guest?d.customerName!:d.pos?d.customerName||'Walk-in customer':u!.name,requestId:d.requestId,discount:quote.discount,note:d.note,promo:quote.offer?.code,usedPoints:d.points,channel:d.pos?'POS':'PICKUP',paymentChoice:d.pos?null:d.paymentChoice,items,total,status:d.pos?'ACCEPTED':'PENDING',pickupDate:d.pos?null:d.pickupDate,pickupTime:d.pos?null:d.pickupTime}});
+   if(!d.pos){
+    if(u)await tx.notification.create({data:{userId:u.id,title:'Pickup order received',message:`Order #${created.id.slice(-6).toUpperCase()} is scheduled for ${d.pickupDate} at ${d.pickupTime}. Track it in My Orders.`}});
+    const team=await tx.user.findMany({where:{role:{in:ops},active:true},select:{id:true}});
+    if(team.length)await tx.notification.createMany({data:team.map(member=>({userId:member.id,title:'New pickup order',message:`Pickup for ${d.pickupDate} at ${d.pickupTime} · ${created.customerName} · Order #${created.id.slice(-6).toUpperCase()}.`}))});
+   }
+   await tx.audit.create({data:{actor:u?.id??"GUEST",action:guest?"GUEST_PICKUP_CREATED":d.pos?'POS_ORDER_CREATED':'PICKUP_ORDER_CREATED',target:created.id}});
+   return created;
+  });
+  if(!d.pos&&u)await emailUpdate(u.id,'CULTIVA pickup order received',`Your order #${order.id.slice(-6).toUpperCase()} is scheduled for ${d.pickupDate} at ${d.pickupTime}. You can follow its progress in My Orders.`);
+  return guest?{id:order.id}:{order};
+ }
+
+async function submitReference(b:unknown,guest:boolean){
+  const u=guest?null:await requireUser(['CUSTOMER']);
+  const access=guest?await guestAccess(b):null;
+  const d=z.object({id,reference:z.string().trim().regex(/^[0-9]{8,20}$/,'Enter your GCash reference number (8–20 digits).')}).parse(b);
+  await db.$transaction(async tx=>{
+   await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${d.id}))`;
+   const order=await tx.order.findUniqueOrThrow({where:{id:d.id}});
+   if((guest?access?.orderId!==order.id:order.userId!==u!.id)||order.channel!=='PICKUP'||order.paymentChoice!=='GCash')fail(403,'This order does not accept a GCash reference.');
+   if(guest&&(!order.guestDeadline||order.guestDeadline<=new Date()))fail(409,'Payment window closed. Contact the shop if you already paid.');
+   if(order.paid||['COMPLETED','CANCELLED'].includes(order.status)||order.gcashReference)fail(409,'This order has changed. Check your payment status before trying again.');
+   await tx.$executeRaw`SELECT pg_advisory_xact_lock(36302)`;
+   if(await tx.paymentRef.findUnique({where:{key:d.reference}}))fail(409,'This reference was already used.');
+   const saved=await tx.order.updateMany({where:{id:d.id,status:order.status,gcashReference:null,...(guest?{guestDeadline:{gt:new Date()}}:{})},data:{gcashReference:d.reference,guestDeadline:null}});
+   if(!saved.count)fail(409,'Your order changed. Check the status before trying again.');
+   if(guest)await tx.guestPickup.update({where:{orderId:d.id},data:{returnReason:null}});
+   const team=await tx.user.findMany({where:{role:{in:ops},active:true},select:{id:true}});
+   if(team.length)await tx.notification.createMany({data:team.map(member=>({userId:member.id,title:'GCash payment to verify',message:'Check the transfer for order #'+d.id.slice(-6).toUpperCase()+' in GCash before recording payment.'}))});
+   await tx.audit.create({data:{actor:u?.id??'GUEST',action:'GCASH_REFERENCE_SUBMITTED',target:d.id}});
+  });
+  return {ok:true};
+ }
+
 async function handle(req:NextRequest,context:{params:Promise<{path:string[]}>},post:boolean){try{const path=(await context.params).path.join('/');if(post){if(path==='menu/image'){await guardOrigin('multipart/form-data');await requireUser(['ADMIN']);if(Number(req.headers.get('content-length')||0)>2_000_000)fail(413,'Photo must be under 1 MB.');const form=await req.formData();const productId=id.parse(form.get('productId'));const file=form.get('photo');if(!(file instanceof File)||file.size<1||file.size>1_000_000)fail(400,'Choose a JPEG, PNG, or WebP photo under 1 MB.');const bytes=new Uint8Array(await file.arrayBuffer()),mime=file.type;const valid=mime==='image/jpeg'&&bytes[0]===255&&bytes[1]===216&&bytes[2]===255||mime==='image/png'&&bytes.slice(0,8).every((x,i)=>x===[137,80,78,71,13,10,26,10][i])||mime==='image/webp'&&Buffer.from(bytes.slice(0,4)).toString()==='RIFF'&&Buffer.from(bytes.slice(8,12)).toString()==='WEBP';if(!valid)fail(400,'Choose a valid JPEG, PNG, or WebP photo.');await db.$transaction(async tx=>{await tx.product.findUniqueOrThrow({where:{id:productId}});await tx.productImage.upsert({where:{productId},create:{productId,bytes,mimeType:mime},update:{bytes,mimeType:mime}});await tx.product.update({where:{id:productId},data:{image:'/api/menu/image/'+productId}})});return json({ok:true});}await guardOrigin();if(Number(req.headers.get('content-length')||0)>50000)fail(413,'Request too large.');return json(await write(path,await req.json()));}const value=await read(path,req);return value instanceof NextResponse?value:json(value);}catch(e){if(e instanceof HttpError)return json({error:e.message},e.status);if(e instanceof z.ZodError)return json({error:e.issues[0]?.message||'Invalid information.'},400);if(e instanceof Prisma.PrismaClientKnownRequestError){if(e.code==='P2025')return json({error:'Record not found.'},404);if(e.code==='P2002')return json({error:'This record already exists.'},409);}console.error('Request failed:',e instanceof Error?e.name:'Unknown error');return json({error:'Unable to complete the request. Please try again.'},500);}}
 export const GET=(r:NextRequest,c:{params:Promise<{path:string[]}>})=>handle(r,c,false);
 export const POST=(r:NextRequest,c:{params:Promise<{path:string[]}>})=>handle(r,c,true);
