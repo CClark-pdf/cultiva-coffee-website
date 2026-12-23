@@ -60,14 +60,19 @@ async function read(path:string,req:NextRequest){
   await requireUser(ops);await enforce(u.role,'Payments');await enforce(u.role,'Orders');
   return {orders:await db.order.findMany({where:{gcashReference:{not:null},paid:0,status:{notIn:['CANCELLED','COMPLETED']}},orderBy:{createdAt:'asc'}})}
  }
- if(path==='orders'){await enforce(u.role,'Orders');const orders=await db.order.findMany({where:u.role==='CUSTOMER'?{userId:u.id}:{},orderBy:{createdAt:'desc'},take:200});return {orders:u.role==='CUSTOMER'?orders.map(({payments,...order})=>order):u.role==='STAFF'&&!(await staffAccess()).includes('Payments')?orders.map(({payments,gcashReference,...order})=>order):orders};}
+ if(path==='orders'){await enforce(u.role,'Orders');const view=u.role==='ADMIN'?req.nextUrl.searchParams.get('view'):null;
+ const active=['PENDING','ACCEPTED','PREPARING','READY'];
+ const statuses=view==='Active'?active:view&&['Pending','Ready','Completed'].includes(view)?[view.toUpperCase()]:undefined;
+ const orders=await db.order.findMany({where:u.role==='CUSTOMER'?{userId:u.id}:statuses?{status:{in:statuses}}:{},orderBy:{createdAt:'desc'},take:statuses&&view!=='Completed'?undefined:200});return {orders:u.role==='CUSTOMER'?orders.map(({payments,...order})=>order):u.role==='STAFF'&&!(await staffAccess()).includes('Payments')?orders.map(({payments,gcashReference,...order})=>order):orders};}
  if(path==='pickup/schedule'){await requireUser(['ADMIN']);return {schedule:await db.pickupSchedule.findMany({orderBy:{weekday:'asc'}})};}
  if(path==='orders/prep'){await enforce(u.role,'Orders');await requireUser(ops);return {orders:await db.order.findMany({omit:{payments:true,gcashReference:true},where:{status:{in:['PENDING','ACCEPTED','PREPARING','READY']}},orderBy:{createdAt:'desc'},take:200})};}
  if(path==='notifications')return {notifications:await db.notification.findMany({where:{userId:u.id},orderBy:{createdAt:'desc'},take:30})};
  if(path==='equipment/events'){await requireUser(ops);await enforce(u.role,'Equipment');return {bookings:await db.booking.findMany({where:{status:{in:['CONFIRMED','PREPARING','READY']}},select:{name:true,id:true,status:true,eventDate:true},orderBy:{eventDate:'asc'}})}}
  if(path==='bookings')await enforce(u.role,'Reservations');if(path==='bookings'){
  const showAssets=u.role==='ADMIN'||u.role==='STAFF'&&(await staffAccess()).includes('Equipment');
- const bookings=await db.booking.findMany({where:u.role==='CUSTOMER'?{userId:u.id}:{},omit:{payments:u.role!=='ADMIN'},include:{allocations:showAssets?{include:{asset:true}}:false},orderBy:{eventDate:'desc'},take:200});
+ const view=u.role==='ADMIN'?req.nextUrl.searchParams.get('view'):null;
+ const bookingFilter=view==='Upcoming'?{eventDate:{gte:todayManila()},status:{in:['CONFIRMED','PREPARING','READY','ONGOING']}}:view==='Pending'||view==='Completed'?{status:view.toUpperCase()}:{};
+ const bookings=await db.booking.findMany({where:u.role==='CUSTOMER'?{userId:u.id}:bookingFilter,omit:{payments:u.role!=='ADMIN'},include:{allocations:showAssets?{include:{asset:true}}:false},orderBy:{eventDate:view==='Upcoming'||view==='Pending'?'asc':'desc'},take:view==='Upcoming'||view==='Pending'?undefined:200});
  return {bookings:showAssets?bookings:bookings.map(b=>({...b,allocations:[]}))};
  }
  if(path==='assets'){await enforce(u.role,'Equipment');await requireUser(ops);return {assets:await db.asset.findMany({include:{allocations:{where:{returned:false},include:{booking:{select:{eventDate:true,status:true,name:true}}}}},orderBy:{name:'asc'}})};}

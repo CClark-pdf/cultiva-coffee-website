@@ -17,7 +17,7 @@ async function lockEditing(tx: Prisma.TransactionClient) {
 export async function requireWebsiteEditing(tx: Prisma.TransactionClient) {
   await lockEditing(tx);
   if (!(await websiteEditingEnabled(tx))) {
-    throw new HttpError(403, 'Website editing is off. Enable it in Administration → Workspace settings.');
+    throw new HttpError(403, 'Website editing is off. Enable it in More tools → Workspace settings.');
   }
 }
 
