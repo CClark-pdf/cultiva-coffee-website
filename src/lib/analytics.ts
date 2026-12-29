@@ -1,6 +1,6 @@
 import {todayManila} from './rules';
 
-export type SaleItem={id?:string,name:string,category?:string,qty:number,price:number};
+export type SaleItem={id?:string,name:string,category?:string,reportGroup?:string,qty:number,price:number};
 export type SaleOrder={status:string,total:number,paid:number,channel:string,createdAt:Date,items:unknown};
 export type RentalBooking={status:string,total:number,paid:number,eventDate:string};
 export type CatalogItem={id:string,category:string};
@@ -20,7 +20,7 @@ export function summarizeAnalytics(input:{orders:SaleOrder[],previousOrders:Sale
  const sales=completed.reduce((sum,o)=>sum+o.total,0);
  const previousSales=previousOrders.filter(o=>o.status==='COMPLETED').reduce((sum,o)=>sum+o.total,0);
  const catalog=new Map(products.map(p=>[p.id,p.category]));
- const ranked=new Map<string,{name:string,category:string,qty:number,total:number}>();
+ const ranked=new Map<string,{name:string,category:string,reportGroup:string,qty:number,total:number}>();
  const categories=new Map<string,{name:string,qty:number,total:number}>();
  const channelMap=new Map<string,{name:string,orders:number,total:number}>();
  const daily=new Map<string,{total:number,orders:number}>();
@@ -38,8 +38,8 @@ export function summarizeAnalytics(input:{orders:SaleOrder[],previousOrders:Sale
    const cumulative=subtotal?Math.round(gross/subtotal*order.total):0;
    const lineTotal=cumulative-allocated;
    allocated=cumulative;
-   const category=item.category||catalog.get(item.id||'')||'Other',key=(item.id||item.name)+'|'+category;
-   const product=ranked.get(key)||{name:item.name,category,qty:0,total:0};product.qty+=item.qty;product.total+=lineTotal;ranked.set(key,product);
+   const category=item.category||catalog.get(item.id||'')||'Other',reportGroup=item.reportGroup??category,key=(item.id||item.name)+'|'+reportGroup;
+   const product=ranked.get(key)||{name:item.name,category,reportGroup,qty:0,total:0};product.qty+=item.qty;product.total+=lineTotal;ranked.set(key,product);
    const group=categories.get(category)||{name:category,qty:0,total:0};group.qty+=item.qty;group.total+=lineTotal;categories.set(category,group);
   }
  }
@@ -61,7 +61,7 @@ export function summarizeAnalytics(input:{orders:SaleOrder[],previousOrders:Sale
   rentalRevenue:rental.reduce((sum,b)=>sum+b.total,0),bookings:bookings.filter(b=>b.status!=='CANCELLED').length,
   collections:orders.reduce((sum,o)=>sum+o.paid,0)+bookings.reduce((sum,b)=>sum+b.paid,0),
   outstanding:valid.reduce((sum,o)=>sum+o.total-o.paid,0)+bookings.filter(b=>b.status!=='CANCELLED').reduce((sum,b)=>sum+b.total-b.paid,0),
-  topCoffee:productsRanked.filter(p=>p.category==='Coffee').sort(byUnits).slice(0,5),
-  topMeals:productsRanked.filter(p=>p.category==='Meals').sort(byUnits).slice(0,5),
+  topCoffee:productsRanked.filter(p=>p.reportGroup==='Coffee').sort(byUnits).slice(0,5),
+  topMeals:productsRanked.filter(p=>p.reportGroup==='Meals').sort(byUnits).slice(0,5),
   categoryTotals,channels,peakHour,hourBins,chart:periods};
 }

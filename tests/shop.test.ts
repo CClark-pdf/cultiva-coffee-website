@@ -78,3 +78,17 @@ test('Product totals reconcile including fractional cent splits', () => {
   );
   assert.equal(result.sales, 280);
 });
+
+test('Renamed drink and food categories keep historical sales and their top five groups', () => {
+  const now=new Date();
+  const orders=['Coffee','Cold brew','Snacks'].map((category,i)=>({
+    status:'COMPLETED',channel:'POS',createdAt:now,total:100,paid:100,
+    items:[{id:i===2?'wrap':'latte',name:i===2?'Wrap':'Latte',category,qty:1,price:100,
+      reportGroup:i===0?undefined:i===2?'Meals':'Coffee'}],
+  }));
+  const report=summarizeAnalytics({orders,days:7,bookings:[],previousOrders:[],products:[],now});
+  assert.equal(report.topCoffee.length,1);
+  assert.equal(report.topCoffee[0].qty,2);
+  assert.equal(report.topMeals[0].name,'Wrap');
+  assert.equal(report.categoryTotals.length,3);
+});

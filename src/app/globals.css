@@ -309,3 +309,31 @@ body.night{--cream:#191f19;--paper:#252d24;--ink:#f5f5ed;--muted:#c0c9b9;--line:
 .guest-start{text-align:center;gap:10px}
 .cart-content .guest-panel{border:0;padding:20px 0 0;border-top:1px solid var(--line);border-radius:0}
 
+
+/* Menu, account and pickup controls */
+.category-rows{display:grid;gap:8px;max-height:30vh;overflow:auto}
+.category-rows>div{display:flex;align-items:center;gap:14px;padding:8px 0;border-bottom:1px solid var(--line)}
+.category-rows span{flex:1;overflow-wrap:anywhere}
+.category-rows small{color:var(--muted)}
+.category-rows button{min-height:40px}
+.recovery-setup{margin-top:20px}
+.recovery-setup p{margin:10px 0 18px}
+.workspace-main fieldset.records{min-inline-size:0;border:0;padding:0}
+.schedule-actions{position:sticky;bottom:0;padding:12px 0;background:var(--cream);border-top:1px solid var(--line);z-index:2}
+.schedule-actions .notice{margin-bottom:8px}
+.pickup-picker .under-link{text-align:left;min-height:38px}
+
+
+@media (max-width:760px){
+ .table-scroll .user-access{display:block;min-width:0;width:100%}
+ .user-access thead{display:none}
+ .user-access tbody{display:grid;gap:12px}
+ .user-access tr{display:flex;flex-wrap:wrap;gap:6px 12px;padding:14px;border:1px solid var(--line);border-radius:12px}
+ .user-access tr td{border:0;padding:0;white-space:normal;overflow-wrap:anywhere;font-size:13px}
+ .user-access tr td:is(:first-child,:nth-child(2),:last-child){flex-basis:100%;min-width:0}
+ .user-access tr td:first-child{font-weight:bold;font-size:16px}
+ .user-access tr td:nth-child(4)::before{content:"Authenticator · "}
+ .user-access .actions{flex-wrap:wrap}
+ .user-access .actions button{min-height:42px}
+}
+
