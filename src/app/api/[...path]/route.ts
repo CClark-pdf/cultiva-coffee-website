@@ -1,3 +1,5 @@
+import {changeRole,issueCustomerCode,redeemCustomerCode} from '@/lib/account-access';
+import {categories,lockMenu,editCategory} from '@/lib/menu-categories';
 import { guestAccess, guestRead, guestWrite, reserveGuest, validatePickup } from '@/lib/guest';
 import { expireGuests } from '@/lib/guest-expiry';
 import { NextRequest, NextResponse } from 'next/server';
@@ -45,9 +47,13 @@ async function read(path:string,req:NextRequest){
  if(path==='pickup/availability'||path.startsWith('orders')||path==='shop/dashboard')await expireGuests();
  if(path.startsWith('shop/'))return extraRead(path,req.nextUrl.searchParams);
  if(path==='setup/status')return {available:!!process.env.ADMIN_SETUP_TOKEN&&await db.user.count({where:{role:'ADMIN'}})===0};
- if(path==='auth/recovery/status')return {available:recoveryReady()};
+ if(path==='auth/recovery/status')return {available:recoveryReady(),recoveryCode:true};
  if(path.startsWith('menu/image/')){const productId=path.slice('menu/image/'.length);if(!productId||productId.length>100)fail(404,'Photo not found.');const photo=await db.productImage.findUnique({where:{productId}});if(!photo)fail(404,'Photo not found.');return new NextResponse(new Uint8Array(photo.bytes),{headers:{'Content-Type':photo.mimeType,'Cache-Control':'no-store','X-Content-Type-Options':'nosniff'}});}
- if(path==='catalog')return {products:await db.product.findMany({orderBy:{name:'asc'}}),packages:await db.package.findMany({where:{active:true},orderBy:{price:'asc'}})};
+ if(path==='catalog')return db.$transaction(async tx=>({
+   categories:await categories(tx),
+   products:await tx.product.findMany({orderBy:{name:'asc'}}),
+   packages:await tx.package.findMany({where:{active:true},orderBy:{price:'asc'}})
+ }),{isolationLevel:'RepeatableRead'});
  if(path==='availability'){const month=req.nextUrl.searchParams.get('month')||todayManila().slice(0,7);if(!/^\d{4}-\d{2}$/.test(month))fail(400,'Invalid month');const [bookings,blocks]=await Promise.all([db.booking.findMany({where:{eventDate:{startsWith:month},status:{in:reservedStatuses}},select:{eventDate:true}}),db.blockedDate.findMany({where:{date:{startsWith:month}},select:{date:true}})]);return {unavailable:[...new Set([...bookings.map(b=>b.eventDate),...blocks.map(b=>b.date)])],policy:'One event per cart per day. Requests are subject to confirmation.'};}
  if(path==='pickup/availability'){
   const day=req.nextUrl.searchParams.get('date')||todayManila();
@@ -123,7 +129,14 @@ async function write(path:string,b:unknown){
   await newSession(user.id,false);
   return {user:safeUser(user),verified:false,needsEnrollment:true};
  }
- if(path==='auth/register'){const d=z.object({name,email,password}).parse(b);await rateLimit('register:'+d.email,4);if(await db.user.findUnique({where:{email:d.email}}))fail(400,'Unable to create this account. Try signing in.');const user=await db.user.create({data:{name:d.name,email:d.email,passwordHash:await bcrypt.hash(d.password,12),role:'CUSTOMER'}});await newSession(user.id,true);return {user:safeUser(user),verified:true};}
+ if(path==='auth/register'){const d=z.object({name,email,password}).parse(b);await rateLimit('register:'+d.email,4);if(await db.user.findUnique({where:{email:d.email}}))fail(400,'Unable to create this account. Try signing in.');const user=await db.user.create({data:{name:d.name,email:d.email,passwordHash:await bcrypt.hash(d.password,12),role:'CUSTOMER'}});await newSession(user.id,true,user);return {user:safeUser(user),verified:true};}
+ if(path==='auth/customer-code')return issueCustomerCode(b);
+ if(path==='auth/redeem-code'){
+  const d=z.object({email,code:z.string().min(1).max(80),password}).parse(b);
+  const result=await redeemCustomerCode(d.email,d.code,d.password);
+  (await cookies()).delete('cultiva_session');
+  return result;
+ }
  if(path==='auth/forgot'){
   if(!recoveryReady())fail(503,'Password recovery is not available yet. Please contact the shop.');
   const d=z.object({email}).parse(b);await rateLimit('password-reset:'+d.email,3,3600);
@@ -145,35 +158,47 @@ async function write(path:string,b:unknown){
    const used=await tx.passwordResetToken.deleteMany({where:{id:row.id,expiresAt:{gt:new Date()}}});
    if(used.count!==1)fail(400,'This reset link is invalid or expired. Request a new one.');
    await tx.passwordResetToken.deleteMany({where:{userId:row.userId}});
-   await tx.user.update({where:{id:row.userId},data:{passwordHash}});
+   await tx.user.update({where:{id:row.userId,role:'CUSTOMER',active:true},data:{passwordHash,recoveryHashes:[]}});
    await tx.session.deleteMany({where:{userId:row.userId}});
    await tx.audit.create({data:{actor:row.userId,action:'CUSTOMER_PASSWORD_RESET',target:row.userId}});
   });
   (await cookies()).delete('cultiva_session');return {ok:true};
  }
- if(path==='auth/login'){const d=z.object({email,password:z.string().max(128)}).parse(b);await rateLimit('login:'+d.email,8);const u=await db.user.findUnique({where:{email:d.email}});const ok=await bcrypt.compare(d.password,u?.passwordHash||'$2b$12$QljzXhwj0fBFcz0.xThPoOlKA.eYN/XIfSSSLGkG.c2Om7oaUMPRG');if(!u||!u.active||!ok)fail(401,'Email or password is incorrect.');await newSession(u.id,!isOperations(u.role));if(u.role==='CUSTOMER')await audit(u.id,'CUSTOMER_LOGIN','Shop');return {user:safeUser(u),verified:!isOperations(u.role),needsEnrollment:isOperations(u.role)&&!u.totpEnabled};}
+ if(path==='auth/login'){const d=z.object({email,password:z.string().max(128)}).parse(b);await rateLimit('login:'+d.email,8);const u=await db.user.findUnique({where:{email:d.email}});const ok=await bcrypt.compare(d.password,u?.passwordHash||'$2b$12$QljzXhwj0fBFcz0.xThPoOlKA.eYN/XIfSSSLGkG.c2Om7oaUMPRG');if(!u||!u.active||!ok)fail(401,'Email or password is incorrect.');await newSession(u.id,!isOperations(u.role),u);if(u.role==='CUSTOMER')await audit(u.id,'CUSTOMER_LOGIN','Shop');return {user:safeUser(u),verified:!isOperations(u.role),needsEnrollment:isOperations(u.role)&&!u.totpEnabled};}
  if(path==='auth/logout'){const s=await currentSession();if(s)await db.session.deleteMany({where:{id:s.id}});(await cookies()).delete('cultiva_session');return {ok:true};}
- if(path==='auth/enroll'){const s=await currentSession();if(!s||!isOperations(s.user.role)||s.user.totpEnabled)fail(403,'Authenticator setup is not available.');const secret=s.user.totpSecret?decrypt(s.user.totpSecret):newTotp();if(!s.user.totpSecret)await db.user.update({where:{id:s.userId},data:{totpSecret:encrypt(secret)}});return {qr:await QRCode.toDataURL(makeTotp(secret,s.user.email).toString()),secret};}
+ if(path==='auth/enroll'){const s=await currentSession();if(!s||!isOperations(s.user.role)||s.user.totpEnabled)fail(403,'Authenticator setup is not available.');const secret=s.user.totpSecret?decrypt(s.user.totpSecret):newTotp();if(!s.user.totpSecret)await db.user.update({where:{id:s.userId,role:s.user.role,passwordHash:s.user.passwordHash,totpSecret:null},data:{totpSecret:encrypt(secret)}});return {qr:await QRCode.toDataURL(makeTotp(secret,s.user.email).toString()),secret};}
  if(path==='auth/verify'){const d=z.object({code:z.string().trim().max(30),recovery:z.boolean().optional()}).parse(b);const s=await currentSession();if(!s||!isOperations(s.user.role)||!s.user.totpSecret)fail(401,'Please sign in again.');await rateLimit('totp:'+s.userId,8);let codes:string[]|undefined;
- await db.$transaction(async tx=>{await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${s.userId}))`;const u=await tx.user.findUniqueOrThrow({where:{id:s.userId}});if(d.recovery){if(!u.totpEnabled||!u.recoveryHashes.includes(hash(d.code)))fail(401,'Invalid or previously used recovery code.');await tx.user.update({where:{id:u.id},data:{recoveryHashes:u.recoveryHashes.filter(x=>x!==hash(d.code))}});}else{const step=verifyTotp(decrypt(u.totpSecret!),u.email,d.code,u.lastTotpStep);if(step===null)fail(401,'Invalid or already used code. Wait for a new code and try again.');if(!u.totpEnabled)codes=recoveryCodes();await tx.user.update({where:{id:u.id},data:{totpEnabled:true,lastTotpStep:step,...(codes?{recoveryHashes:codes.map(hash)}:{})}});}});await newSession(s.userId,true);await audit(s.userId,'TEAM_LOGIN','Operations');return {user:safeUser(s.user),verified:true,recoveryCodes:codes};}
+ await db.$transaction(async tx=>{await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${s.userId}))`;const u=await tx.user.findUniqueOrThrow({where:{id:s.userId}});if(!u.active||u.role!==s.user.role||u.passwordHash!==s.user.passwordHash||u.totpSecret!==s.user.totpSecret)fail(401,'Please sign in again.');if(d.recovery){if(!u.totpEnabled||!u.recoveryHashes.includes(hash(d.code)))fail(401,'Invalid or previously used recovery code.');await tx.user.update({where:{id:u.id},data:{recoveryHashes:u.recoveryHashes.filter(x=>x!==hash(d.code))}});}else{const step=verifyTotp(decrypt(u.totpSecret!),u.email,d.code,u.lastTotpStep);if(step===null)fail(401,'Invalid or already used code. Wait for a new code and try again.');if(!u.totpEnabled)codes=recoveryCodes();await tx.user.update({where:{id:u.id},data:{totpEnabled:true,lastTotpStep:step,...(codes?{recoveryHashes:codes.map(hash)}:{})}});}});await newSession(s.userId,true,s.user);await audit(s.userId,'TEAM_LOGIN','Operations');return {user:safeUser(s.user),verified:true,recoveryCodes:codes};}
  const u=await requireUser();
  if(path==='notifications/read'){const d=z.object({id}).parse(b);await db.notification.updateMany({where:{id:d.id,userId:u.id,readAt:null},data:{readAt:new Date()}});return {ok:true};}
- if(path==='profile'){const d=z.object({name,password:z.string().optional(),currentPassword:z.string().max(128)}).parse(b);if(!await bcrypt.compare(d.currentPassword,u.passwordHash))fail(400,'Current password is incorrect.');const newPassword=d.password?(isOperations(u.role)?teamPassword:password).parse(d.password):undefined;await db.user.update({where:{id:u.id},data:{name:d.name,...(newPassword?{passwordHash:await bcrypt.hash(newPassword,12)}:{})}});if(newPassword){const s=await currentSession();await db.session.deleteMany({where:{userId:u.id,id:{not:s!.id}}});}return {ok:true};}
+ if(path==='profile'){const d=z.object({name,password:z.string().optional(),currentPassword:z.string().max(128)}).parse(b);if(!await bcrypt.compare(d.currentPassword,u.passwordHash))fail(400,'Current password is incorrect.');const newPassword=d.password?(isOperations(u.role)?teamPassword:password).parse(d.password):undefined;await db.user.update({where:{id:u.id,role:u.role,passwordHash:u.passwordHash,active:true},data:{name:d.name,...(newPassword?{passwordHash:await bcrypt.hash(newPassword,12),...(u.role==='CUSTOMER'?{recoveryHashes:[]}:{})}:{})}});if(newPassword){const s=await currentSession();await db.session.deleteMany({where:{userId:u.id,id:{not:s!.id}}});}return {ok:true};}
  if(path==='pickup/schedule/save'){
   await requireUser(['ADMIN']);
-  const d=z.object({weekday:z.number().int().min(0).max(6),enabled:z.boolean(),opensAt:z.string().regex(/^([01]\d|2[0-3]):(00|30)$/),closesAt:z.string().regex(/^([01]\d|2[0-3]):(00|30)$/),capacity:z.number().int().min(1).max(50)}).parse(b);
-  if(d.opensAt>=d.closesAt)fail(400,'Closing time must be after opening time.');
+  const day=z.object({weekday:z.number().int().min(0).max(6),enabled:z.boolean(),opensAt:z.string().regex(/^([01]\d|2[0-3]):(00|30)$/),closesAt:z.string().regex(/^([01]\d|2[0-3]):(00|30)$/),capacity:z.number().int().min(1).max(50)});
+  const week=day.array().length(7).refine(rows=>new Set(rows.map(r=>r.weekday)).size===7,'Choose all seven weekdays.');
+  const data=z.union([day,z.object({schedule:week,previous:week})]).parse(b);
+  const rows=('schedule' in data?data.schedule:[data]).sort((a,b)=>a.weekday-b.weekday);
+  const days=['Sunday','Monday','Tuesday','Wednesday','Thursday','Friday','Saturday'];
+  for(const d of rows)if(d.opensAt>=d.closesAt)fail(400,days[d.weekday]+' closing time must be after opening time.');
   await db.$transaction(async tx=>{
-   await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${'schedule:'+d.weekday}))`;
-   const existing=await tx.order.findMany({where:{pickupDate:{gte:todayManila()},pickupTime:{not:null},status:{not:'CANCELLED'}},select:{pickupDate:true,pickupTime:true}});
-   const schedule={...d},valid=new Set(slotTimes(schedule)),counts=new Map<string,number>();
-   for(const order of existing)if(order.pickupDate&&order.pickupTime&&weekdayFor(order.pickupDate)===d.weekday){
-    if(!valid.has(order.pickupTime))fail(409,'Existing orders use this pickup time. Complete them before closing it.');
-    const key=order.pickupDate+':'+order.pickupTime;counts.set(key,(counts.get(key)||0)+1);
-    if((counts.get(key)||0)>d.capacity)fail(409,'Existing orders exceed this capacity. Choose a higher limit.');
+   for(const d of rows)await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${'schedule:'+d.weekday}))`;
+   if('previous' in data){
+    const current=await tx.pickupSchedule.findMany({orderBy:{weekday:'asc'}});
+    if(data.previous.some(r=>!current.some(c=>c.weekday===r.weekday&&c.enabled===r.enabled&&c.opensAt===r.opensAt&&c.closesAt===r.closesAt&&c.capacity===r.capacity)))
+      fail(409,'Another Admin changed the schedule. Reload the page before editing again.');
    }
-   await tx.pickupSchedule.upsert({where:{weekday:d.weekday},create:d,update:d});
-   await tx.audit.create({data:{actor:u.id,action:'PICKUP_SCHEDULE_UPDATED',target:String(d.weekday)}});
+   const existing=await tx.order.findMany({where:{pickupDate:{gte:todayManila()},pickupTime:{not:null},status:{notIn:['CANCELLED','COMPLETED']}},select:{pickupDate:true,pickupTime:true}});
+   for(const d of rows){
+    const valid=new Set(slotTimes(d)),counts=new Map<string,number>();
+    for(const order of existing)if(order.pickupDate&&order.pickupTime&&weekdayFor(order.pickupDate)===d.weekday){
+     const key=order.pickupDate+' '+order.pickupTime;
+     if(!valid.has(order.pickupTime))fail(409,'An active order needs '+key+'. Keep that time open.');
+     counts.set(key,(counts.get(key)||0)+1);
+     if(counts.get(key)!>d.capacity)fail(409,'Active orders exceed capacity on '+key+'. Choose a higher limit.');
+    }
+    await tx.pickupSchedule.upsert({where:{weekday:d.weekday},create:d,update:d});
+   }
+   await tx.audit.create({data:{actor:u.id,action:'PICKUP_SCHEDULE_UPDATED',target:rows.map(r=>days[r.weekday]).join(', ')}});
   });
   return {ok:true};
  }
@@ -202,11 +227,19 @@ async function write(path:string,b:unknown){
  if(path==='assets/save'){await requireUser(['ADMIN']);const d=z.object({id:id.optional(),name,category:z.string().min(1).max(50),quantity:z.number().int().min(1).max(10000),damaged:z.number().int().min(0).optional(),lost:z.number().int().min(0).optional()}).parse(b);if(d.id){await db.$transaction(async tx=>{await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${d.id!}))`;const a=await tx.asset.findUniqueOrThrow({where:{id:d.id}});const active=await tx.allocation.aggregate({where:{assetId:d.id,returned:false},_sum:{quantity:true}});if(d.quantity<(d.damaged??a.damaged)+(d.lost??a.lost)+(active._sum.quantity||0))fail(400,'Quantity cannot be below damaged, lost, and outstanding assigned items.');await tx.asset.update({where:{id:d.id},data:{name:d.name,category:d.category,quantity:d.quantity,damaged:d.damaged??a.damaged,lost:d.lost??a.lost}});await tx.audit.create({data:{actor:u.id,action:'ASSET_ADJUST',target:`${d.id}:total=${d.quantity}:damaged=${d.damaged??a.damaged}:lost=${d.lost??a.lost}`}});});}else await db.asset.create({data:d});return {ok:true};}
  if(path==='assets/assign'){await enforce(u.role,'Equipment');await requireUser(ops);const d=z.object({bookingId:id,assetId:id,quantity:z.number().int().min(1)}).parse(b);await db.$transaction(async tx=>{await tx.$executeRaw`SELECT pg_advisory_xact_lock(921773)`;await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${d.assetId}))`;const bk=await tx.booking.findUniqueOrThrow({where:{id:d.bookingId}});if(!['CONFIRMED','PREPARING','READY'].includes(bk.status))fail(400,'Assign equipment to a confirmed upcoming event.');const a=await tx.asset.findUniqueOrThrow({where:{id:d.assetId}});const assigned=await tx.allocation.aggregate({where:{assetId:d.assetId,returned:false},_sum:{quantity:true}});if(d.quantity>a.quantity-a.damaged-a.lost-(assigned._sum.quantity||0))fail(400,'Not enough unassigned usable items.');if(await tx.allocation.findUnique({where:{bookingId_assetId:{bookingId:d.bookingId,assetId:d.assetId}}}))fail(400,'This item is already assigned to this event.');await tx.allocation.create({data:d});});return {ok:true};}
  if(path==='assets/return'){await enforce(u.role,'Equipment');await requireUser(ops);const d=z.object({id,damaged:z.number().int().min(0),lost:z.number().int().min(0)}).parse(b);await db.$transaction(async tx=>{await tx.$executeRaw`SELECT pg_advisory_xact_lock(921773)`;const a=await tx.allocation.findUniqueOrThrow({where:{id:d.id}});await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${a.assetId}))`;if(a.returned)fail(409,'Return already recorded.');if(d.damaged+d.lost>a.quantity)fail(400,'Return quantities exceed assigned items.');await tx.allocation.update({where:{id:d.id},data:{returned:true,damaged:d.damaged,lost:d.lost}});await tx.asset.update({where:{id:a.assetId},data:{damaged:{increment:d.damaged},lost:{increment:d.lost}}});await tx.audit.create({data:{actor:u.id,action:'ASSET_RETURN',target:d.id}});});return {ok:true};}
- if(path==='menu/save'){await requireUser(['ADMIN']);const d=z.object({id:id.optional(),name,description:z.string().max(400),category:z.enum(['Coffee','Non-coffee','Meals','Pastries']),price:money,image:z.string().regex(/^\/images\/[a-z-]+\.jpg$|^\/api\/menu\/image\/[a-z0-9-]+$/),available:z.boolean(),featured:z.boolean()}).parse(b);const product=d.id?await db.product.update({where:{id:d.id},data:d}):await db.product.create({data:d});return {ok:true,productId:product.id};}
+ if(path==='menu/categories'){await requireUser(['ADMIN']);return editCategory(u.id,b)}
+ if(path==='menu/save'){await requireUser(['ADMIN']);const d=z.object({id:id.optional(),name,description:z.string().max(400),category:z.string().min(1).max(40),price:money,image:z.string().regex(/^\/images\/[a-z-]+\.jpg$|^\/api\/menu\/image\/[a-z0-9-]+$/),available:z.boolean(),featured:z.boolean()}).parse(b);
+  return db.$transaction(async tx=>{
+   await lockMenu(tx);
+   if(!(await categories(tx)).some(c=>c.name===d.category))fail(409,'Select a current menu category. Refresh the menu.');
+   const product=d.id?await tx.product.update({where:{id:d.id},data:d}):await tx.product.create({data:d});
+   return {ok:true,productId:product.id};
+  });}
  if(path==='packages/save'){await requireUser(['ADMIN']);const d=z.object({id,name,servings:z.number().int().min(1).max(1000),hours:z.number().int().min(1).max(12),price:money,transportFee:money.default(0),description:z.string().max(400),active:z.boolean()}).parse(b);await db.package.update({where:{id:d.id},data:d});return {ok:true};}
  if(path==='blocks/save'){await requireUser(['ADMIN']);const d=z.object({date,reason:z.string().min(2).max(200),remove:z.boolean().optional()}).parse(b);await db.$transaction(async tx=>{await tx.$executeRaw`SELECT pg_advisory_xact_lock(921773)`;if(d.remove){await tx.blockedDate.deleteMany({where:{date:d.date}});return;}if(await tx.booking.findFirst({where:{eventDate:d.date,status:{in:reservedStatuses}}}))fail(409,'This date already has a confirmed event.');await tx.blockedDate.upsert({where:{date:d.date},create:{date:d.date,reason:d.reason},update:{reason:d.reason}});});return {ok:true};}
+ if(path==='users/role')return changeRole(b);
  if(path==='users/create'){await requireUser(['ADMIN']);const d=z.object({name,email,password:teamPassword,role:z.enum(['STAFF','ADMIN'])}).parse(b);if(await db.user.findUnique({where:{email:d.email}}))fail(400,'This email already has an account.');await db.user.create({data:{name:d.name,email:d.email,role:d.role,passwordHash:await bcrypt.hash(d.password,12)}});await audit(u.id,'CREATE_'+d.role,d.email);return {ok:true};}
- if(path==='users/recover'){await requireUser(['ADMIN']);const d=z.object({id,currentPassword:z.string().max(128),resetAuthenticator:z.boolean()}).parse(b);await rateLimit('team-recovery:'+u.id,6);if(!await bcrypt.compare(d.currentPassword,u.passwordHash))fail(403,'Your password is incorrect.');if(d.id===u.id)fail(400,'Use your own recovery codes or account settings.');const target=await db.user.findUniqueOrThrow({where:{id:d.id}});if(target.role!=='STAFF'||!target.active)fail(403,'Only active Staff accounts can be recovered here.');const temporaryPassword=crypto.randomBytes(24).toString('base64url');await db.$transaction(async tx=>{await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${d.id}))`;await tx.user.update({where:{id:d.id},data:{passwordHash:await bcrypt.hash(temporaryPassword,12),...(d.resetAuthenticator?{totpSecret:null,totpEnabled:false,lastTotpStep:0n,recoveryHashes:[]}:{})}});await tx.session.deleteMany({where:{userId:d.id}});await tx.audit.create({data:{actor:u.id,action:d.resetAuthenticator?'STAFF_CREDENTIALS_RECOVERED':'STAFF_PASSWORD_RESET',target:d.id}});});return {temporaryPassword};}
+ if(path==='users/recover'){await requireUser(['ADMIN']);const d=z.object({id,currentPassword:z.string().max(128),resetAuthenticator:z.boolean()}).parse(b);await rateLimit('team-recovery:'+u.id,6);if(!await bcrypt.compare(d.currentPassword,u.passwordHash))fail(403,'Your password is incorrect.');if(d.id===u.id)fail(400,'Use your own recovery codes or account settings.');const target=await db.user.findUniqueOrThrow({where:{id:d.id}});if(target.role!=='STAFF'||!target.active)fail(403,'Only active Staff accounts can be recovered here.');const temporaryPassword=crypto.randomBytes(24).toString('base64url');await db.$transaction(async tx=>{await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${d.id}))`;await tx.user.update({where:{id:d.id,role:'STAFF',active:true},data:{passwordHash:await bcrypt.hash(temporaryPassword,12),...(d.resetAuthenticator?{totpSecret:null,totpEnabled:false,lastTotpStep:0n,recoveryHashes:[]}:{})}});await tx.session.deleteMany({where:{userId:d.id}});await tx.audit.create({data:{actor:u.id,action:d.resetAuthenticator?'STAFF_CREDENTIALS_RECOVERED':'STAFF_PASSWORD_RESET',target:d.id}});});return {temporaryPassword};}
  if(path==='users/active'){await requireUser(['ADMIN']);const d=z.object({id,active:z.boolean()}).parse(b);if(d.id===u.id)fail(400,'You cannot deactivate your own account.');await db.user.update({where:{id:d.id},data:{active:d.active}});await db.session.deleteMany({where:{userId:d.id}});await audit(u.id,'USER_ACTIVE_'+d.active,d.id);return {ok:true};}
  fail(404,'Action not found.');
 }
@@ -221,10 +254,12 @@ async function createOrder(b:unknown,guest:boolean){
    if(!await db.siteImage.count({where:{slot:'gcash'}}))fail(409,'GCash is unavailable. Choose cash on pickup.');
   }
   if(!d.pos&&(!d.pickupDate||!d.pickupTime||!pickupWindow(d.pickupDate)))fail(400,'Choose an available pickup date and time within the next 14 days.');
-  const products=await db.product.findMany({where:{id:{in:d.items.map(i=>i.id)},available:true}});
+  const [products,groups]=await db.$transaction(async tx=>[
+    await tx.product.findMany({where:{id:{in:d.items.map(i=>i.id)},available:true}}),await categories(tx)
+  ] as const,{isolationLevel:'RepeatableRead'});
   const items=d.items.map(i=>{const p=products.find(p=>p.id===i.id);if(!p)fail(400,'An item is no longer available. Please update your cart.');const opts=i.choices.map(index=>(p.options as Choice[])[index]);
    if(opts.some(x=>!x)||new Set(opts.map(x=>x.group)).size!==opts.length||i.details!==undefined&&opts.map(x=>x.label).join(', ')!==i.details)fail(400,'Invalid customization. Choose your options again.');
-   return {id:p.id,name:p.name,category:p.category,choices:i.choices,details:opts.map(x=>x.label).join(', '),price:p.price+opts.reduce((a,x)=>a+x.price,0),qty:i.qty}});
+   return {id:p.id,name:p.name,category:p.category,reportGroup:groups.find(c=>c.name===p.category)?.group||'Other',choices:i.choices,details:opts.map(x=>x.label).join(', '),price:p.price+opts.reduce((a,x)=>a+x.price,0),qty:i.qty}});
   const quote=calculate(items,await offers(),d.promo,d.points,todayManila());
   const total=quote.total;
   if(d.promo&&!quote.offer)fail(400,'Promo expired or not applicable to this bag.');

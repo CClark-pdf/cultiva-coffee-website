@@ -51,9 +51,9 @@ export function OrderSettings({notify, payments}: {notify: Notify; payments: () 
 
 type CheckoutProps = {
   options: Options; total: number; blocked: boolean; order: Record<string,unknown>;
-  signIn: () => void; done: (tracking: string) => void;
+  recheck: () => void; signIn: () => void; done: (tracking: string) => void;
 };
-export function GuestCheckout({options,total,blocked,order,signIn,done}: CheckoutProps) {
+export function GuestCheckout({options,total,blocked,order,signIn,done,recheck}: CheckoutProps) {
   const [open, toggle] = useState(false);
   const [customerName, name] = useState('');
   const [phone, mobile] = useState('');
@@ -87,6 +87,7 @@ export function GuestCheckout({options,total,blocked,order,signIn,done}: Checkou
         verified(data.grant); track(crypto.randomUUID()); enter('');
       }
     } catch (e) {
+      if (grant) recheck();
       // If the response was lost after commit, recover the existing order without resubmitting it.
       if (grant && await request('guest/track',{tracking}).catch(()=>null)) { done(tracking); return; }
       show(errorText(e));
